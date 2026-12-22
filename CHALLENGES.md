@@ -154,3 +154,25 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   results from the app's own event log instead.
 - **Evidence:** UIA tree dump of the test window; the pre-check at the reported entry centre
   returned `PaneControl` with the app's pid and handle.
+
+## 11. A misheard correction word ("no" -> "Know") disables the correction rule
+
+- **Symptom:** Synthetic WAV "click the red, no, the blue button" was transcribed as
+  "Click the red Know the Blue button." (Moonshine small-streaming).
+- **Cause:** Our correction rule looks for the word "no"; a homophone defeats it. The
+  target check then sees both "red" and "blue" as spoken, so it would accept a click on Red.
+  Only the model's own reading would stop the wrong click.
+- **Fix:** Not fixed yet; needs a decision (e.g. treat "know" between two targets as a
+  correction, or require one target when two colours are spoken). Must be re-tested on the
+  user's own recording, which may not show the error.
+- **Evidence:** `logs/m1_asr.jsonl` and `logs/m1_e2e.jsonl`, run `m1e2e-synthetic-5538cc`
+  (that case timed out at Gemini, so no click was sent).
+
+## 12. Typed text takes the transcript's capital letters
+
+- **Symptom:** "type hello world" typed "Hello World"; the test oracle expects "hello world".
+- **Cause:** Moonshine capitalises words in its transcript ("Type Hello World."); Gemini
+  copies that text and `text_allowed` compares case-insensitively, so it passes.
+- **Fix:** Not fixed; needs a rule for case (speech carries none). Options: lower-case
+  unless the user says "capital", or keep the transcript's casing and relax the oracle.
+- **Evidence:** run `m1e2e-synthetic-5538cc`, case `m1_02_type_hello`.
