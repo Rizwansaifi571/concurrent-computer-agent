@@ -270,3 +270,51 @@ def test_same_call_analysis_excludes_reinferred_trials_and_says_how_many():
     text, meas, der = report.same_call([keep, redo])
     assert meas == [900] and der == [1135]
     assert "Excluded 1 re-inferred" in text
+
+
+def test_live_session_ends_when_the_window_is_gone():
+    tl = _try_live()
+    assert "closed" in tl.end_reason({"status": "REJECTED", "code": "WINDOW_GONE"})
+    assert tl.end_reason({"status": "EXECUTED", "code": "OK"}) is None
+
+
+def test_live_request_count_per_command_includes_speculation_and_retries():
+    tl = _try_live()
+    c = tl.RequestCounter()
+    c.seen(utt_id=1, sent=10)   # first partial of utterance 1: 10 requests sent before it
+    c.seen(utt_id=1, sent=12)   # a speculative call (with a 503 retry) went out meanwhile
+    assert c.for_result(utt_id=1, sent=13) == 3  # + the final call
+    assert c.for_result(utt_id=9, sent=13) is None  # unknown utterance: say so, never guess
+
+
+def test_real_test_window_after_close_is_window_gone():
+    from cua.execute import TargetWindow
+    from test_app import TestApp
+    app = TestApp()
+    info = app.start()
+    win = TargetWindow(info["hwnd"], info["pid"])
+    assert win.visible().code != "WINDOW_GONE"
+    app.stop()
+    import time as _t
+    _t.sleep(0.5)
+    assert win.visible().code == "WINDOW_GONE"
+
+
+# ---- keyterm check: judged only on dev_*.wav practice recordings ----
+
+def test_keyterm_expected_text_comes_from_the_dev_file_name():
+    from keyterm_check import DEV_GLOB, expected_from_name
+    assert expected_from_name(Path("dev_click_the_cancel_button_2.wav")) == "click the cancel button"
+    assert expected_from_name(Path("dev_tap_submit.wav")) == "tap submit"
+    assert DEV_GLOB == "dev_*.wav" and not list((ROOT / "bench" / "audio" / "m3").glob(DEV_GLOB))
+
+
+def test_keyterm_rule_needs_a_fix_and_no_new_error():
+    from keyterm_check import decide, word_errors
+    assert word_errors("click the cancer button", "click the cancel button") == 1
+    fix = {"err_off": 1, "err_on": 0}
+    same = {"err_off": 0, "err_on": 0}
+    worse = {"err_off": 0, "err_on": 1}
+    assert decide([fix, same]) == (True, 1, 0)
+    assert decide([fix, worse]) == (False, 1, 1)
+    assert decide([same, same]) == (False, 0, 0)

@@ -22,6 +22,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
@@ -32,7 +33,7 @@ set_dpi_awareness()
 
 import uiautomation as auto  # noqa: E402
 
-from cua import text  # noqa: E402
+from cua import text, winapi  # noqa: E402
 from cua.baseline import Agent  # noqa: E402
 from cua.concurrent import Observer, Orchestrator  # noqa: E402
 from cua.config import Settings  # noqa: E402
@@ -70,7 +71,29 @@ def dry_run(agent: Agent) -> None:
     agent.executor.run = run
 
 
-def show(r: dict) -> None:
+def end_reason(r: dict) -> Optional[str]:
+    """A message if this result means the session cannot go on."""
+    if r.get("code") == "WINDOW_GONE":
+        return "the test window was closed: ending the session"
+    return None
+
+
+class RequestCounter:
+    """Real HTTP requests per command: planner.sent when the utterance was first heard, compared
+    with planner.sent when its result arrives. Includes speculative calls and 503 retries.
+    (If two utterances overlap, requests in the overlap are counted for both.)"""
+
+    def __init__(self):
+        self.start: dict[int, int] = {}
+
+    def seen(self, utt_id: int, sent: int) -> None:
+        self.start.setdefault(utt_id, sent)
+
+    def for_result(self, utt_id: Optional[int], sent: int) -> Optional[int]:
+        return sent - self.start[utt_id] if utt_id in self.start else None
+
+
+def show(r: dict, http_requests: Optional[int]) -> None:
     act = r.get("action") or {}
     what = act.get("target") or act.get("text") or act.get("keys") or ""
     print(f"\n  heard   : {r.get('transcript')!r}")
@@ -78,7 +101,8 @@ def show(r: dict) -> None:
           f"wasted: {r.get('spec_wasted', 0)})")
     print(f"  result  : {r.get('status')}/{r.get('code')}  {r.get('reason') or r.get('detail') or ''}")
     print(f"  times ms: final->action {ms(r.get('t_final_ns'), r.get('t_exec_done_ns'))}  G {r.get('G_ms')}  "
-          f"V {r.get('V_ms')}  X {r.get('X_ms')}  requests {r.get('requests')}\n")
+          f"V {r.get('V_ms')}  X {r.get('X_ms')}  HTTP requests {http_requests if http_requests is not None else 'unknown'}"
+          " (speculation and retries included)\n")
 
 
 async def main(a: argparse.Namespace) -> None:
@@ -101,6 +125,7 @@ async def main(a: argparse.Namespace) -> None:
                         thread_init=auto.UIAutomationInitializerInThread)
     orch = None
     seen = 0
+    counter = RequestCounter()
     try:
         await agent.start()
         observer.start()
@@ -116,6 +141,9 @@ async def main(a: argparse.Namespace) -> None:
             if agent.estop.check():
                 print(f"\nEMERGENCY STOP: {agent.estop.reason}")
                 break
+            if not winapi.is_window(win.hwnd):
+                print("\nThe test window was closed: ending the session.")
+                break
             try:
                 ev = await asyncio.wait_for(agent._q.get(), timeout=0.1)
             except TimeoutError:
@@ -125,12 +153,20 @@ async def main(a: argparse.Namespace) -> None:
                          t_event_ns=ev.t_ns, arch="concurrent")
                 print(f"\r  {'FINAL  ' if ev.final else 'hearing'}: {ev.text[:90]:90}", end="\n" if ev.final else "",
                       flush=True)
+                counter.seen(ev.utt_id, agent.planner.sent)
                 if text.is_spoken_stop(ev.text):
                     agent.estop.trigger(f"spoken stop: {ev.text!r}")
                 orch.feed(ev)
+            gone = None
             while seen < len(orch.results):
-                show(orch.results[seen])
+                r = orch.results[seen]
+                utt = next((u.utt_id for u in orch.utts.values() if u.r is r), None)
+                show(r, counter.for_result(utt, agent.planner.sent))
+                gone = gone or end_reason(r)
                 seen += 1
+            if gone:
+                print(gone)
+                break
     except (KeyboardInterrupt, asyncio.CancelledError):
         print("\nCtrl+C: stopping.")
     finally:

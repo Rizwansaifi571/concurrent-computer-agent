@@ -40,7 +40,14 @@ class TargetWindow:
         return winapi.window_rect(self.hwnd)
 
     def visible(self) -> Verdict:
-        return window_visible(self.rect(), winapi.virtual_rect(), winapi.is_minimized(self.hwnd))
+        """WINDOW_GONE if the window was closed or its handle is invalid; else on-screen checks."""
+        if not winapi.is_window(self.hwnd):
+            return Verdict(False, "WINDOW_GONE", "the test window was closed")
+        try:
+            rect = self.rect()
+        except OSError as e:  # closed between the two calls
+            return Verdict(False, "WINDOW_GONE", f"the test window handle is no longer valid: {e}")
+        return window_visible(rect, winapi.virtual_rect(), winapi.is_minimized(self.hwnd))
 
 
 @dataclass

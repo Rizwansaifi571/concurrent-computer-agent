@@ -154,3 +154,9 @@ def test_click_needs_matching_enabled_control():
     assert check_control({"name": "Submit", "enabled": True}, "Save").code == "NAME_MISMATCH"   # moved
     assert check_control({"name": "", "enabled": True}, "Save").code == "NAME_MISMATCH"
     assert check_control({"name": "Save", "enabled": False}, "Save").code == "DISABLED"
+
+
+def test_closed_or_invalid_window_is_rejected_as_window_gone():
+    from cua.execute import TargetWindow
+    v = TargetWindow(hwnd=0x7FFFFFF0, pid=1).visible()  # no such window: must not raise
+    assert not v.ok and v.code == "WINDOW_GONE"

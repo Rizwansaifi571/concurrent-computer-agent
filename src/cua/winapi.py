@@ -57,6 +57,11 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int]:
     return r.left, r.top, r.right, r.bottom
 
 
+def is_window(hwnd: int) -> bool:
+    """False once the window is closed (the handle is no longer valid)."""
+    return bool(user32.IsWindow(wintypes.HWND(hwnd)))
+
+
 def is_minimized(hwnd: int) -> bool:
     return bool(user32.IsIconic(wintypes.HWND(hwnd)))
 
