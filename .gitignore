@@ -18,3 +18,4 @@ Thumbs.db
 
 # Private research notes (name other applicants); kept out of the public repo
 docs/
+*.egg-info/
