@@ -1,0 +1,14 @@
+# Python 3.12 x64 on Windows 10 1903+ / 11.
+# Core
+google-genai==3.12.0
+moonshine-voice==0.1.6
+windows-capture==2.0.1
+uiautomation==2.0.29
+numpy
+opencv-python
+pydantic>=2
+python-dotenv
+psutil
+# Tests
+pytest
+# Fallbacks (install only if the primary fails): dxcam, faster-whisper

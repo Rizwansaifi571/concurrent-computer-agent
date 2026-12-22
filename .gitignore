@@ -1,0 +1,17 @@
+# Secrets
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Run output (raw benchmark JSONL under bench/results is committed later on purpose)
+logs/
+captures/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
