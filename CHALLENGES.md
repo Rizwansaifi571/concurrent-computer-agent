@@ -107,3 +107,16 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
 - **Fix (M2):** Run ASR on its own thread and hand events to asyncio with
   `loop.call_soon_threadsafe`, so a slow pass never stalls capture or inference.
 - **Evidence:** `feed_max_lag_ms` in `logs/m1_asr.jsonl`.
+
+## 8. The usual SendInput coordinate formula lands one pixel short
+
+- **Symptom:** A unit test that maps every pixel to SendInput's 0-65535 range and back
+  failed for 7 of 1920 columns and 3 of 1080 rows (e.g. x=1 came back as x=0).
+- **Cause:** `round(x * 65535 / (W - 1))` (a widely copied formula, also in our blueprint)
+  can produce a value that, mapped back as `floor(n * W / 65536)`, falls in the previous
+  pixel.
+- **Fix:** Aim at the pixel's centre: `int((x + 0.5) * 65536 / W)`. It round-trips every
+  pixel and stays at or below 65535. The test now covers every pixel, all four corners and
+  a negative virtual-desktop origin.
+- **Evidence:** `tests/test_coords.py` (19 passing). The real landing pixel is checked with
+  `GetCursorPos` after each click in `m1_04_click_verify.py` (`landed_exact`).
