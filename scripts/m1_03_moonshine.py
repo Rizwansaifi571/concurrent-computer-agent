@@ -130,6 +130,16 @@ def main(a: argparse.Namespace) -> None:
         rows[0]["F_energy_ms_est"] = round(rows[0]["final_ms"] - energy_end_audio_s * 1000)
         rows[0]["stable_vs_energy_end_ms"] = (round(rows[0]["last_partial_change_ms"] - energy_end_audio_s * 1000)
                                              if rows[0]["last_partial_change_ms"] else None)
+    if a.intent and rows:  # head start: first partial holding every intent word (action + target)
+        want = norm(a.intent).split()
+        hit = next(((t, txt) for d in log.lines.values() for t, txt in d["changes"]
+                    if all(w in norm(txt).split() for w in want)), None)
+        ends = {"energy": rows[0].get("energy_end_ms"), "vad": rows[-1]["vad_end_ms"]}
+        rows[-1]["intent"] = a.intent
+        rows[-1]["intent_first_seen_ms"] = hit[0] if hit else None
+        rows[-1]["intent_first_partial"] = hit[1] if hit else None
+        for k, end in ends.items():
+            rows[-1][f"head_start_vs_{k}_end_ms"] = round(end - hit[0]) if (hit and end is not None) else None
     if a.expect and rows:
         heard = " ".join(r["text"] for r in rows)
         rows[-1]["expected"], rows[-1]["correct"] = a.expect, norm(heard) == norm(a.expect)
@@ -163,4 +173,6 @@ if __name__ == "__main__":
     p.add_argument("--energy", type=float, default=0.01, help="RMS threshold for the energy estimate")
     p.add_argument("--expect", default="", help="expected transcript, for a correctness check")
     p.add_argument("--options", default="", help="Moonshine C options, e.g. vad_window_duration=0.3")
+    p.add_argument("--intent", default="", help="action + target words, e.g. 'click save'; reports when a "
+                   "partial first contains all of them (positive head start = before speech end)")
     main(p.parse_args())

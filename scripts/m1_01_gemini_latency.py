@@ -125,6 +125,7 @@ async def one_call(aclient, cfg, img: bytes, target: str) -> dict:
         "in_tok": getattr(usage, "prompt_token_count", None),
         "out_tok": getattr(usage, "candidates_token_count", None),
         "thought_tok": getattr(usage, "thoughts_token_count", None),
+        "served_tier": str(getattr(usage, "service_tier", None) or "") or None,  # output-only field
     }
     try:  # only complete JSON is ever accepted
         act = ModelAction.model_validate_json(raw)
