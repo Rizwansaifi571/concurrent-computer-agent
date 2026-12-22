@@ -119,7 +119,7 @@ async def main(a: argparse.Namespace) -> None:
     for r in results:
         print(json.dumps({k: r.get(k) for k in keys if r.get(k) is not None}))
     print(f"\nlabel={a.label} run={run_id} correct={sum(bool(r.get('correct')) for r in results)}/{len(results)} "
-          f"gemini_requests={agent.requests}")
+          f"gemini_requests={agent.requests} expired_frames_revalidated={agent.revalidations}")
 
 
 if __name__ == "__main__":

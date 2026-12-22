@@ -103,9 +103,11 @@ def test_policy_target_must_match_what_was_said():
 
 def test_policy_destructive_needs_confirm_and_keys_allowlisted():
     assert check_policy(act(target="Delete"), "click delete").code == "NEEDS_CONFIRM"
-    assert check_policy(act(target="Delete"), "click delete, confirm").ok
+    # 'confirm' inside the same utterance no longer counts (Part A5): see tests/test_commands.py
+    assert check_policy(act(target="Delete"), "click delete, confirm").code == "NEEDS_CONFIRM"
     assert check_policy(act(action="key", x=None, y=None, keys=["alt", "f4"], target=""), "press alt f4").code == "POLICY_DENY"
-    assert check_policy(act(action="key", x=None, y=None, keys=["ctrl", "a"], target=""), "select all").ok
+    # the spoken request must be a key press for a key action (Part A4)
+    assert check_policy(act(action="key", x=None, y=None, keys=["ctrl", "a"], target=""), "press control a").ok
 
 
 # ---- window restriction ----

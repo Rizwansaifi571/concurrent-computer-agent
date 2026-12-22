@@ -33,33 +33,60 @@ class Verdict:
     reason: str = ""
 
 
-def check_policy(action: ModelAction, instruction: str) -> Verdict:
-    """Decide whether a validated model action may run for this spoken instruction."""
+# What each spoken command kind allows the model to do (A4).
+KIND_ALLOWS = {"click": {"click"}, "double_click": {"double_click"}, "move": {"move"}, "key": {"key"},
+               "type": {"type"}, "scroll": {"scroll"}, "none": set()}
+
+
+def is_destructive(action: ModelAction) -> bool:
+    """Destructive targets (buttons, keys) need confirmation; dictated text never does (A5)."""
+    if action.action == "key":
+        return "delete" in [k.lower() for k in action.keys or []]
+    if action.action not in ("click", "double_click", "move"):
+        return False
+    tw = text.words(action.target)
+    joined = " ".join(tw)
+    return any(w in DESTRUCTIVE for w in tw) or any(p in joined for p in DESTRUCTIVE_PHRASES)
+
+
+def check_policy(action: ModelAction, instruction: str, visible_names: Optional[list[str]] = None,
+                 confirmed: bool = False) -> Verdict:
+    """Decide whether a validated model action may run for this spoken instruction.
+
+    visible_names: names of the controls UI Automation sees in the test window. When given, only
+    the control named last in the speech may be clicked. confirmed: set only by a separate,
+    later 'confirm' utterance, never by the word inside the same instruction.
+    """
     a = action.action
     if a not in ALLOWED_ACTIONS:
         return Verdict(False, "POLICY_DENY", f"action {a} not allowed")
     if a in ("noop", "wait"):
         return Verdict(True)
-
-    said = " ".join(text.words(instruction))
-    target_words = text.words(action.target)
-    destructive = (any(w in DESTRUCTIVE for w in target_words + text.words(instruction))
-                   or any(p in said or p in " ".join(target_words) for p in DESTRUCTIVE_PHRASES))
-    if destructive and "confirm" not in text.words(instruction):
-        return Verdict(False, "NEEDS_CONFIRM", "destructive target needs a spoken 'confirm'")
-
-    if a == "key":
-        combo = tuple(sorted(k.lower() for k in action.keys or []))
-        if combo not in KEY_ALLOWLIST:
-            return Verdict(False, "POLICY_DENY", f"keys {action.keys} not allowlisted")
+    cmd = text.parse_command(instruction)
+    if cmd.stop:
+        return Verdict(False, "SPOKEN_STOP", "the user said stop")
+    combo = tuple(sorted(k.lower() for k in action.keys or []))
+    if a == "key" and combo not in KEY_ALLOWLIST:
+        return Verdict(False, "POLICY_DENY", f"keys {action.keys} not allowlisted")
+    if a not in KIND_ALLOWS[cmd.kind]:
+        return Verdict(False, "ACTION_MISMATCH", f"user asked for {cmd.kind}, model returned {a}")
+    if a == "key" and combo != cmd.keys:
+        return Verdict(False, "ACTION_MISMATCH", f"user asked for keys {cmd.keys}, model returned {combo}")
+    if a == "scroll" and cmd.direction and ((action.scroll or 0) > 0) != (cmd.direction > 0):
+        return Verdict(False, "ACTION_MISMATCH", "scroll direction differs from what was said")
     if a == "type" and not text.text_allowed(action.text or "", instruction):
         return Verdict(False, "POLICY_DENY", "typed text does not come from the spoken instruction")
     if a in ("click", "double_click", "move"):
-        meant = {w for w in text.words(text.after_last_correction(instruction)) if w not in text.FILLERS}
-        named = {w for w in target_words if w not in text.FILLERS}
-        if not named or not (named & meant):
-            return Verdict(False, "TARGET_MISMATCH",
-                           f"target {action.target!r} is not what the user asked for")
+        named = text.name_words(action.target)
+        if visible_names is not None:
+            meant = text.last_named(instruction, visible_names)
+            ok = meant is not None and named == text.name_words(meant)
+        else:
+            ok = bool(named) and bool(set(named) & text.meant_words(cmd))
+        if not ok:
+            return Verdict(False, "TARGET_MISMATCH", f"target {action.target!r} is not what the user asked for")
+    if is_destructive(action) and not confirmed:
+        return Verdict(False, "NEEDS_CONFIRM", "destructive target: say 'confirm' as a separate command")
     return Verdict(True)
 
 
