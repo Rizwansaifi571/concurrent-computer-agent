@@ -5,7 +5,7 @@ from pydantic import ValidationError
 
 from cua import text
 from cua.protocol import ActionEnvelope, ModelAction, is_expired, norm_to_px
-from cua.safety import EStop, check_policy, check_window
+from cua.safety import EStop, check_policy, check_window, window_visible
 
 
 def act(**kw) -> ModelAction:
@@ -119,6 +119,15 @@ def test_window_restriction():
     assert check_window((500, 200), RECT, 42, 7, 42, 7).code == "OUTSIDE_WINDOW"   # right edge exclusive
     assert check_window((300, 200), RECT, 99, 7, 42, 7).code == "UIA_MISMATCH"     # other process
     assert check_window((300, 200), RECT, 42, 8, 42, 7).code == "UIA_MISMATCH"     # other window
+
+
+def test_window_must_be_visible():
+    desk = (0, 0, 1920, 1080)
+    assert window_visible((528, 180, 1090, 739), desk, False).ok
+    # what Windows reports for a minimized window (seen in a real run)
+    assert window_visible((-31992, -32000, -31809, -31966), desk, True).code == "WINDOW_MINIMIZED"
+    assert window_visible((-31992, -32000, -31809, -31966), desk, False).code == "WINDOW_OFFSCREEN"
+    assert window_visible((1800, 100, 2300, 500), desk, False).code == "WINDOW_OFFSCREEN"  # part off screen
 
 
 # ---- emergency stop ----

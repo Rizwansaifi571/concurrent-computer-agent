@@ -176,3 +176,19 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
 - **Fix:** Not fixed; needs a rule for case (speech carries none). Options: lower-case
   unless the user says "capital", or keep the transcript's casing and relax the oracle.
 - **Evidence:** run `m1e2e-synthetic-5538cc`, case `m1_02_type_hello`.
+
+## 13. A minimized test window passed the safety checks, then crashed the crop
+
+- **Symptom:** Full synthetic run `m1e2e-synthetic-6c0756` crashed with
+  `ValueError: empty crop for (-31992, -32000, -31809, -31966)`. Case 1's answer took 3.1 s,
+  the screen changed under the target, and the retry found the window minimized.
+- **Cause:** Windows moves a minimized window to (-32000, -32000). UI Automation's
+  `ControlFromPoint` there still returns that window's own caption buttons ("Maximize"),
+  which carry our process id and window handle, so the obstruction check and the click
+  pre-check both passed. Reproduced by minimizing our own test window from code.
+  Who or what minimized it during the user's run is not known.
+- **Fix:** `window_visible()` rejects a minimized window or one not fully on the desktop
+  (`WINDOW_MINIMIZED`, `WINDOW_OFFSCREEN`). It runs before the crop and again in the
+  executor right before any input.
+- **Evidence:** reproduction script: before the fix `unobstructed: True` for the minimized
+  window, after it `False` with `WINDOW_MINIMIZED`; new test `test_window_must_be_visible`.

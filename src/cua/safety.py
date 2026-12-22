@@ -63,6 +63,20 @@ def check_policy(action: ModelAction, instruction: str) -> Verdict:
     return Verdict(True)
 
 
+def window_visible(rect: tuple[int, int, int, int], vrect: tuple[int, int, int, int],
+                   minimized: bool) -> Verdict:
+    """The test window must be on screen. A minimized window sits at (-32000, -32000), where UI
+    Automation still returns its own caption buttons, so the pid/handle checks alone pass
+    (CHALLENGES.md #13)."""
+    if minimized:
+        return Verdict(False, "WINDOW_MINIMIZED", "test window is minimized")
+    left, top, right, bottom = rect
+    vx, vy, vw, vh = vrect
+    if left < vx or top < vy or right > vx + vw or bottom > vy + vh or right <= left or bottom <= top:
+        return Verdict(False, "WINDOW_OFFSCREEN", f"test window {rect} is not fully on the desktop")
+    return Verdict(True)
+
+
 def check_window(px: Optional[tuple[int, int]], rect: tuple[int, int, int, int],
                  ctrl_pid: Optional[int], ctrl_top_hwnd: Optional[int],
                  want_pid: int, want_hwnd: int) -> Verdict:

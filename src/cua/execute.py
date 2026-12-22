@@ -18,7 +18,7 @@ import uiautomation as auto
 
 from . import winapi
 from .protocol import ActionEnvelope
-from .safety import EStop, Verdict, check_window
+from .safety import EStop, Verdict, check_window, window_visible
 
 _local = threading.local()
 
@@ -35,6 +35,9 @@ class TargetWindow:
 
     def rect(self) -> tuple[int, int, int, int]:
         return winapi.window_rect(self.hwnd)
+
+    def visible(self) -> Verdict:
+        return window_visible(self.rect(), winapi.virtual_rect(), winapi.is_minimized(self.hwnd))
 
 
 @dataclass
@@ -72,6 +75,8 @@ class Executor:
     def unobstructed(self, win: TargetWindow, inset: int = 12) -> bool:
         """True if the window's centre and four inset corners all belong to the window, so a crop
         of the screen shows only our window and nothing private from other apps."""
+        if not win.visible().ok:
+            return False
         left, top, right, bottom = win.rect()
         pts = [((left + right) // 2, (top + bottom) // 2), (left + inset, top + inset),
                (right - inset, top + inset), (left + inset, bottom - inset), (right - inset, bottom - inset)]
@@ -99,6 +104,9 @@ class Executor:
             return ExecResult("REJECTED", policy.code, policy.reason)
         p = env.payload
         t0 = time.perf_counter_ns()
+        vis = win.visible()
+        if not vis.ok:
+            return ExecResult("REJECTED", vis.code, vis.reason, _ms(t0, time.perf_counter_ns()))
         if p.action in ("click", "double_click", "move", "scroll"):
             assert env.px is not None
             ctype, pid, top, _name = self.control_at(*env.px)

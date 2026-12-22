@@ -57,6 +57,10 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int]:
     return r.left, r.top, r.right, r.bottom
 
 
+def is_minimized(hwnd: int) -> bool:
+    return bool(user32.IsIconic(wintypes.HWND(hwnd)))
+
+
 def foreground_hwnd() -> int:
     return user32.GetForegroundWindow() or 0
 

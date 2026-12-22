@@ -129,6 +129,10 @@ async def run_command(agent: Agent, wav: Path, win: TargetWindow, case: str) -> 
     for attempt in (1, 2):
         t_take = now_ns()
         frame = agent.capture.latest()
+        vis = win.visible()
+        if not vis.ok:
+            r.update(status="REJECTED", code=vis.code, reason=vis.reason)
+            return _finish(agent, r, info, tr)
         if not await agent.executor.call(agent.executor.unobstructed, win):
             r.update(status="REJECTED", code="WINDOW_OBSTRUCTED")
             return _finish(agent, r, info, tr)
