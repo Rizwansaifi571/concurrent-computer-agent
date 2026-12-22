@@ -140,7 +140,7 @@ class Orchestrator:
             self.cur = self.utts.setdefault(ev.utt_id, Utt(ev.utt_id))
         u = self.cur
         cmd = text.parse_command(ev.text)
-        if cmd.kind != "none" or cmd.stop:  # a new instruction cancels anything older not yet executed
+        if text.supersedes(ev.text):  # shared stale rule: a new command or stop cancels older, unexecuted ones
             for old in list(self.utts.values()):
                 if old is not u and not old.done:
                     self._cancel_command(old, "NEW_INSTRUCTION")

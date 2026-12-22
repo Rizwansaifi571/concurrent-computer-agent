@@ -132,6 +132,13 @@ def _payload(rest: list[str]) -> Optional[str]:
     return spoken_to_text(" ".join(out)) if out else None
 
 
+def supersedes(s: str) -> bool:
+    """Shared stale rule (both architectures): a newer transcript event replaces a pending action
+    only if it is a new command or a stop, never noise like 'Yeah.' or 'Okay.'."""
+    cmd = parse_command(s)
+    return cmd.kind != "none" or cmd.stop
+
+
 def is_spoken_stop(s: str) -> bool:
     return parse_command(s).stop
 

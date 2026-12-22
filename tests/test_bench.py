@@ -183,3 +183,90 @@ def test_live_dry_run_sends_no_input_and_keeps_policy():
     assert ok.status == "DRY_RUN" and "Save" in ok.reason
     no = asyncio.run(agent.executor.run(env, None, SimpleNamespace(ok=False, code="POLICY_DENY", reason="x")))
     assert no.status == "REJECTED" and no.code == "POLICY_DENY"
+
+
+# ---- fix 1: the test app lives as long as its parent, with no fixed time limit ----
+
+def test_test_app_has_no_fixed_lifetime():
+    src = (ROOT / "bench" / "test_app.py").read_text(encoding="utf-8")
+    assert "15 * 60 * 1000" not in src  # the old 15-minute self-quit would end a long run
+
+
+def test_test_app_closes_when_its_parent_is_killed(tmp_path):
+    import subprocess
+    import time as _t
+    import psutil
+    parent = tmp_path / "parent.py"
+    parent.write_text(
+        "import sys, time\n"
+        f"sys.path.insert(0, r'{ROOT / 'bench'}')\n"
+        "from test_app import TestApp\n"
+        "app = TestApp(); app.start(); print(app.proc.pid, flush=True); time.sleep(60)\n", encoding="utf-8")
+    p = subprocess.Popen([sys.executable, str(parent)], stdout=subprocess.PIPE, text=True)
+    child = int(p.stdout.readline())
+    assert psutil.pid_exists(child)
+    p.kill()  # no clean stop(): the parent just dies
+    p.wait()
+    deadline = _t.time() + 10
+    while psutil.pid_exists(child) and _t.time() < deadline:
+        _t.sleep(0.2)
+    alive = psutil.pid_exists(child) and psutil.Process(child).status() != psutil.STATUS_ZOMBIE
+    if alive:
+        psutil.Process(child).kill()
+    assert not alive
+
+
+# ---- fixes 2 and 3: pace once per unit (never inside the d01/d02 pair), and never deadlock ----
+
+def test_pace_runs_once_before_a_pair_never_between():
+    import asyncio
+    from trials import run_unit
+    log = []
+
+    async def pace():
+        log.append("pace")
+
+    async def run_one(i, cid):
+        log.append(cid)
+        return True
+    asyncio.run(run_unit(["d01_delete_request", "d02_delete_confirm"], pace, run_one))
+    assert log == ["pace", "d01_delete_request", "d02_delete_confirm"]
+
+
+def test_run_unit_stops_when_a_trial_says_stop():
+    import asyncio
+    from trials import run_unit
+    seen = []
+
+    async def pace():
+        pass
+
+    async def run_one(i, cid):
+        seen.append(cid)
+        return False  # e.g. emergency stop
+    assert asyncio.run(run_unit(["a", "b"], pace, run_one)) is False and seen == ["a"]
+
+
+def test_rpm_below_one_trial_worst_case_is_refused():
+    from trials import check_rpm
+    assert check_rpm(rpm=9, per_trial=10) and "10" in check_rpm(rpm=9, per_trial=10)
+    assert check_rpm(rpm=10, per_trial=10) is None
+
+
+def test_pair_need_is_capped_at_rpm_so_pacing_can_always_finish():
+    from trials import can_start, unit_need
+    assert unit_need(per_trial=10, n=2, rpm=15) == 15
+    assert unit_need(per_trial=10, n=1, rpm=30) == 10
+    now = 100 * 10**9
+    assert can_start([], now, unit_need(10, 2, 15), 15)                      # empty minute: always starts
+    assert not can_start([now - 10**9] * 6, now, 10, 15)                     # 6 recent + 10 > 15
+    assert can_start([now - 61 * 10**9] * 6, now, 10, 15)                    # older than 60 s do not count
+
+
+def test_same_call_analysis_excludes_reinferred_trials_and_says_how_many():
+    keep = fake("a", 1, "concurrent", 900, spec_used=True, F_ms=300, C_ms=20, G_ms=800, V_ms=10, X_ms=5)
+    redo = fake("a", 2, "concurrent", 2500, spec_used=True, reinferred=True, F_ms=300, C_ms=20, G_ms=700,
+                V_ms=10, X_ms=5)
+    text, meas, der = report.same_call([keep, redo])
+    assert meas == [900] and der == [1135]
+    assert "Excluded 1 re-inferred" in text

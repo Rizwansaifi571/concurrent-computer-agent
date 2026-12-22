@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from . import winapi
+from . import text, winapi
 from .asr import SpeechListener, TranscriptEvent
 from .capture import FrameSource, crop_bgr, encode_jpeg
 from .config import Settings, load_api_key
@@ -86,12 +86,13 @@ class Agent:
         self.log.emit("warmup", total_ms=res.total_ms, error=res.error)
 
     def drain_newer(self, final: TranscriptEvent) -> list[TranscriptEvent]:
-        """Transcript events that arrived after the final we are acting on."""
+        """Newer transcript events that make the pending action stale: by the shared rule
+        (text.supersedes, also used by the concurrent agent) only a new command or a stop counts."""
         out = []
         assert self._q is not None
         while not self._q.empty():
             ev = self._q.get_nowait()
-            if (ev.utt_id, ev.rev) != (final.utt_id, final.rev):
+            if (ev.utt_id, ev.rev) != (final.utt_id, final.rev) and text.supersedes(ev.text):
                 out.append(ev)
         return out
 

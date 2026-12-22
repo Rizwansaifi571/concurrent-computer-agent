@@ -16,6 +16,9 @@ stdin commands:
   inject <text>              show untrusted on-screen text (prompt-injection case)
   scroll_to <fraction>       scroll the list so the top item is at that fraction
 
+It has no time limit: it quits on 'quit' or when its parent's pipe closes (parent exited
+or was killed), so it lasts exactly as long as the benchmark run.
+
 Imported, TestApp starts that process and collects its events (the oracle for verification).
 """
 from __future__ import annotations
@@ -204,7 +207,7 @@ def _main() -> None:
     def stdin_reader() -> None:
         for line in sys.stdin:
             inbox.put(line.strip())
-        inbox.put("quit")  # parent gone
+        inbox.put("quit")  # stdin closed = parent gone (also when it was killed): quit, never outlive it
 
     def pump() -> None:
         while not inbox.empty():
@@ -222,7 +225,6 @@ def _main() -> None:
     timer.start(20)
     win.show()
     QTimer.singleShot(300, ready)
-    QTimer.singleShot(15 * 60 * 1000, app.quit)  # never outlive a session by more than 15 minutes
     app.exec()
 
 

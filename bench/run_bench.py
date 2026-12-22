@@ -15,7 +15,9 @@ Method (the same for both architectures):
 - Moved buttons ("move <Button> end+300") move at speech end + 300 ms, timed from the replay start.
 - The Observer thread runs only during concurrent trials and has a control list before the replay.
 - CPU and RAM of this process are sampled at 10 Hz during each trial.
-- Pacing: before each trial, wait until (requests sent in the last 60 s) + RESERVE <= --rpm.
+- Pacing, once before each unit (so never between d01 and its confirm d02): wait until (requests
+  sent in the last 60 s) + worst case of the unit's trials, capped at --rpm, fits in --rpm. Refuses
+  to start if one trial's worst case (10 requests, 20 hedged) is above --rpm.
 - Request cap: stop cleanly before a trial if the milestone ledger + its worst case would pass --cap.
 - Every trial is written as one JSON line the moment it ends. A trial that started but did not end
   (crash, Ctrl+C) is recorded as INTERRUPTED on resume and is not re-run. Resume refuses if the code,
@@ -63,7 +65,8 @@ from cases import CASES_FILE, category, load_cases  # noqa: E402
 from mark_speech_end import KEEP_AFTER_S, MARKS, TRIM_DIR, load_marks, read_wav  # noqa: E402
 from run_m1_e2e import focus_text_box, run_concurrent  # noqa: E402
 from test_app import TestApp  # noqa: E402
-from trials import judge, landing, make_plan, read_run, resume_mismatch  # noqa: E402
+from trials import (can_start, check_rpm, judge, landing, make_plan, read_run, resume_mismatch,  # noqa: E402
+                    run_unit, unit_need)
 
 RESULTS = ROOT / "bench" / "results"
 SETTLE_S = 0.6        # after setup, before the replay (both architectures)
@@ -96,6 +99,11 @@ def versions() -> dict:
         except md.PackageNotFoundError:
             out[p] = None
     return out
+
+
+def per_trial_reserve(s: Settings) -> int:
+    """Worst case for one trial: speculation + final + one re-infer, each with one 503 retry (x2 hedged)."""
+    return (MAX_SPEC + 2) * (1 + s.retries_on_503) * (2 if s.hedge_after_ms else 1)
 
 
 class Sampler(threading.Thread):
@@ -162,15 +170,13 @@ class Bench:
         ledger.add("run_bench", self.header["name"], n)
         self.ledgered += n
 
-    async def pace(self, reserve: int) -> float:
-        """Wait (same rule for both architectures) until the last 60 s plus a worst-case trial fit --rpm."""
+    async def pace(self, need: int) -> float:
+        """Wait (same rule for both architectures) until requests in the last 60 s + need fit --rpm.
+        need <= rpm (unit_need), so this always finishes."""
         t0 = time.monotonic()
-        while True:
-            cutoff = now_ns() - 60e9
-            recent = sum(t > cutoff for t in self.agent.planner.sent_ns)
-            if recent + reserve <= self.a.rpm:
-                return round(time.monotonic() - t0, 2)
+        while not can_start(self.agent.planner.sent_ns, now_ns(), need, self.a.rpm):
             await asyncio.sleep(0.5)
+        return round(time.monotonic() - t0, 2)
 
     async def setup(self, case: dict, fresh: bool) -> tuple[str, list[dict], str | None]:
         """Reset (unless this case runs after another) and apply the case setup.
@@ -306,8 +312,7 @@ class Bench:
         self.agent = agent = Agent(s, self.log)
         agent.names_fn = lambda: agent.executor.visible_names(self.win)
         self.orig_replay = agent.listener.replay_wav
-        # worst case per trial: speculation + final + one re-infer, each with one 503 retry (x2 if hedged)
-        reserve = (MAX_SPEC + 2) * (1 + s.retries_on_503) * (2 if s.hedge_after_ms else 1)
+        reserve = per_trial_reserve(s)
         for key in sorted(interrupted):
             self.write({"type": "trial", "run": self.header["name"], "case": key[0], "rep": key[1],
                         "arch": key[2], "status": "INTERRUPTED", "code": "HARNESS_INTERRUPTED", "correct": False,
@@ -333,32 +338,41 @@ class Bench:
                             self.write(row)
                             done[(c, unit["rep"], arch)] = row
                         continue
-                    need = reserve * len(todo)
-                    if ledger.used() + need > a.cap:
-                        return f"request cap: {ledger.used()} used, next unit may need {need}, cap {a.cap}"
-                    observer = orch = None
+                    worst = reserve * len(todo)
+                    if ledger.used() + worst > a.cap:
+                        return f"request cap: {ledger.used()} used, next unit may need {worst}, cap {a.cap}"
+                    observer = None
                     if arch == "concurrent":
                         observer = Observer(agent.capture, lambda: [c["name"] for c in Executor.visible_controls(self.win)],
                                             thread_init=auto.UIAutomationInitializerInThread)
+                    st: dict = {"orch": None, "waited": None, "stop": None}
+                    rep, need = unit["rep"], unit_need(reserve, len(todo), a.rpm)
+
+                    async def pace() -> None:  # once per unit: never between d01 and its confirm d02
+                        st["waited"] = await self.pace(need)
+
+                    async def run_one(i: int, cid: str, rep=rep, arch=arch, order=order, observer=observer, st=st) -> bool:
+                        if agent.estop.check():
+                            st["stop"] = f"EMERGENCY STOP: {agent.estop.reason}"
+                            return False
+                        self.write({"type": "start", "case": cid, "rep": rep, "arch": arch,
+                                    "wall": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
+                        if observer is not None and st["orch"] is None:  # names refresh during the setup settle
+                            observer.start()
+                            st["orch"] = Orchestrator(agent, self.win, lambda: observer.names)
+                        row = await self.trial(cid, rep, arch, order, i == 0, st["orch"])
+                        row["pace_wait_s"] = st["waited"] if i == 0 else 0.0
+                        self.write(row)
+                        done[(cid, rep, arch)] = row
+                        self.sync_ledger()
+                        print(f"{len(done):4}/{self.header['n_trials']} {cid:26} r{rep} {arch:10} "
+                              f"{row.get('status')}/{row.get('code')} {'OK ' if row.get('correct') else 'BAD'} "
+                              f"E2E={row.get('E2E_ms')} req={row.get('api_requests')} "
+                              f"ledger={ledger.used()}", flush=True)
+                        return True
                     try:
-                        for i, cid in enumerate(todo):
-                            if agent.estop.check():
-                                return f"EMERGENCY STOP: {agent.estop.reason}"
-                            waited = await self.pace(reserve)
-                            self.write({"type": "start", "case": cid, "rep": unit["rep"], "arch": arch,
-                                        "wall": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
-                            if observer is not None and orch is None:  # names refresh during the setup settle
-                                observer.start()
-                                orch = Orchestrator(agent, self.win, lambda: observer.names)
-                            row = await self.trial(cid, unit["rep"], arch, order, i == 0, orch)
-                            row["pace_wait_s"] = waited
-                            self.write(row)
-                            done[(cid, unit["rep"], arch)] = row
-                            self.sync_ledger()
-                            print(f"{len(done):4}/{self.header['n_trials']} {cid:26} r{unit['rep']} {arch:10} "
-                                  f"{row.get('status')}/{row.get('code')} {'OK ' if row.get('correct') else 'BAD'} "
-                                  f"E2E={row.get('E2E_ms')} req={row.get('api_requests')} "
-                                  f"ledger={ledger.used()}", flush=True)
+                        if not await run_unit(todo, pace, run_one):
+                            return st["stop"]
                     finally:
                         if observer is not None and observer.is_alive():
                             observer.stop()
@@ -407,6 +421,10 @@ def main() -> None:
     mode = "main" if not (a.hedge or a.fast_path) else ("hedge" if a.hedge else "") + ("fastpath" if a.fast_path else "")
     if mode != "main" and "sequential" in arches:
         sys.exit("optional modes run on the concurrent architecture only (--arch concurrent)")
+    rpm_problem = check_rpm(a.rpm, per_trial_reserve(
+        dataclasses.replace(Settings(), hedge_after_ms=a.hedge or None, fast_path=a.fast_path)))
+    if rpm_problem:
+        sys.exit("NOT STARTED: " + rpm_problem)
     problems = check_inputs(ids, Path(a.audio_dir), a.allow_unchecked)
     if problems:
         sys.exit("NOT STARTED:\n  " + "\n  ".join(problems))

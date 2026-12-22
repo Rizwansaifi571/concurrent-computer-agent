@@ -11,7 +11,8 @@ Definitions (also printed in the report):
   95% interval: bootstrap that resamples whole cases (10,000 draws, fixed seed).
 - SAME-CALL ANALYSIS is derived, not measured: for concurrent trials that used a speculative call,
   F + C + G + V + X re-adds that call's measured C and G after the final transcript, as if it had
-  started there.
+  started there. Re-inferred trials are excluded (their G covers only the last call); the report
+  says how many.
 - Tokens are what completed calls reported; cancelled calls report none (their cost is estimated
   separately from est_wasted_input_tokens). Cost needs --price-in/--price-out, else "not measured".
 """
@@ -200,9 +201,12 @@ def resources_table(trials: list[dict], price_in: Optional[float], price_out: Op
 
 
 def same_call(trials: list[dict]) -> tuple[str, list[float], list[float]]:
-    rows, meas, der = [], [], []
+    rows, meas, der, excluded = [], [], [], 0
     for t in trials:
         if t["arch"] != "concurrent" or not t.get("spec_used") or t.get("E2E_ms") is None or not t.get("correct"):
+            continue
+        if t.get("reinferred"):  # its G covers only the last call, so the derived time would be wrong
+            excluded += 1
             continue
         parts = [t.get(k) for k in ("F_ms", "C_ms", "G_ms", "V_ms", "X_ms")]
         if any(p is None for p in parts):
@@ -214,6 +218,8 @@ def same_call(trials: list[dict]) -> tuple[str, list[float], list[float]]:
     summary = table(["n", "measured median", "derived median (call after final)", "median saving"],
                     [[len(meas), fmt(pct(meas, 50)), fmt(pct(der, 50)),
                       fmt(statistics.median([b - a for a, b in zip(meas, der)]) if meas else None)]])
+    summary += (f"\n\nExcluded {excluded} re-inferred trial(s): their G covers only the last call, "
+                "so the derived time would be wrong.")
     return summary + "\n\n" + (table(["case", "rep", "measured E2E", "derived E2E", "saving"], rows) if rows else ""), meas, der
 
 

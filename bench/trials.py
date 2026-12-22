@@ -130,3 +130,33 @@ def resume_mismatch(old: dict, new: dict) -> list[str]:
     """Fields that must not change within one run (code, settings, cases, marks, plan)."""
     keys = ("commit", "dirty", "settings", "seed", "plan", "cases_sha", "marks_sha", "mode")
     return [k for k in keys if old.get(k) != new.get(k)]
+
+
+# ---- pacing (the same rule for both architectures) ----
+
+def check_rpm(rpm: int, per_trial: int) -> Optional[str]:
+    """A problem message if one trial's worst case does not fit in --rpm (pacing could never finish)."""
+    if per_trial > rpm:
+        return (f"--rpm {rpm} is below one trial's worst case of {per_trial} requests "
+                f"(speculation + final + re-infer, each with a 503 retry); use --rpm {per_trial} or more")
+    return None
+
+
+def unit_need(per_trial: int, n: int, rpm: int) -> int:
+    """Requests to keep free before a unit of n trials. Capped at rpm so an empty minute always fits."""
+    return min(per_trial * n, rpm)
+
+
+def can_start(sent_ns: list[int], now_ns: int, need: int, rpm: int) -> bool:
+    recent = sum(t > now_ns - 60 * 10**9 for t in sent_ns)
+    return recent + need <= rpm
+
+
+async def run_unit(case_ids: list[str], pace, run_one) -> bool:
+    """Pace ONCE, then run the unit's trials back to back (no wait between d01 and its confirm d02).
+    run_one(i, case_id) returns False to stop. Returns False if stopped."""
+    await pace()
+    for i, cid in enumerate(case_ids):
+        if not await run_one(i, cid):
+            return False
+    return True
