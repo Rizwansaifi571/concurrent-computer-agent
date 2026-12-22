@@ -236,3 +236,37 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
 - **Fix:** None yet. The runner now logs every app event with its timestamp
   (`app_events`), so a repeat can be placed exactly.
 - **Evidence:** `logs/m1_e2e.jsonl`.
+
+## 17. Concurrent agent: bugs the fake-planner tests caught
+
+- **Symptom / cause / fix:**
+  - "click Cancel" counted as a correction, so speculation on it was cancelled at once:
+    `has_correction` now ignores stop/cancel when it is the object of a click (same rule as A1).
+  - `Observer` named its stop flag `_stop`, which hides an internal method of
+    `threading.Thread` ("'Event' object is not callable" on teardown): renamed `_halt`.
+  - The change detector (mean of a 64x36 thumbnail diff > 2) missed a small moving element
+    (10 changes in 30 s): it now counts a change when >= 2 thumbnail pixels move by > 16
+    grey levels (screen capture has no sensor noise).
+  - The result log passed `arch` twice (`TypeError`), which would also have failed with the
+    real `EventLog`; any unexpected error in a command is now reported as
+    `FAILED / INTERNAL_ERROR` instead of being lost.
+- **Evidence:** `tests/test_concurrent.py` (13 tests, stable over three repeats).
+
+## 18. The model picked Red for "click the red know the blue button"
+
+- **Symptom:** In `m1e2e-synthetic-95321c` both architectures were refused with
+  `TARGET_MISMATCH`: Gemini returned Red; the last-named rule (A3) blocked it, so Red was
+  never clicked. In an earlier run the same input gave Blue: the model is not consistent.
+- **Cause:** The speech model heard "no" as "know"; without the correction word the model
+  read the sentence literally.
+- **Fix:** One sentence in the shared system prompt (same for both architectures): if more
+  than one control is named, the user means the last one.
+- **Evidence:** `m1e2e-synthetic-e13c61`: Blue clicked in both architectures (one run each).
+
+## 19. One unexplained "window obstructed" in a concurrent run
+
+- **Symptom:** In `m1e2e-synthetic-a66450` the area around Save changed during a 3.5 s model
+  call, and the fresh frame for the re-infer was refused as `WINDOW_OBSTRUCTED`.
+- **Cause:** Not found; not reproduced in the next four runs. **Unverified.**
+- **Fix:** The obstruction check now logs the point, control type and process name of what
+  covers the window (never screen content), so a repeat can be identified.

@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
 
+import psutil
 import uiautomation as auto
 
 from . import winapi
@@ -59,6 +60,7 @@ def _ms(a: int, b: int) -> float:
 class Executor:
     def __init__(self, estop: EStop):
         self.estop = estop
+        self.last_obstruction: dict = {}
         self._pool = ThreadPoolExecutor(max_workers=1, initializer=_init_uia, thread_name_prefix="executor")
 
     async def call(self, fn, *args):
@@ -108,8 +110,14 @@ class Executor:
         pts = [((left + right) // 2, (top + bottom) // 2), (left + inset, top + inset),
                (right - inset, top + inset), (left + inset, bottom - inset), (right - inset, bottom - inset)]
         for x, y in pts:
-            _, pid, hwnd, _ = self.control_at(x, y)
+            ctype, pid, hwnd, name = self.control_at(x, y)
             if pid != win.pid or hwnd != win.hwnd:
+                try:
+                    proc = psutil.Process(pid).name() if pid else None
+                except psutil.Error:
+                    proc = None
+                # what covers it (type and process only, never screen content)
+                self.last_obstruction = {"point": (x, y), "type": ctype, "process": proc, "pid": pid}
                 return False
         return True
 

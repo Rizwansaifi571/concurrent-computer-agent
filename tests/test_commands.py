@@ -28,6 +28,11 @@ def test_a1_cancel_button_is_clicked():
     assert check_policy(act(target="Cancel"), "click the cancel button", NAMES).ok
 
 
+def test_a1_clicked_cancel_is_not_a_correction():
+    assert not text.has_correction("click the cancel button")
+    assert text.has_correction("click save, cancel")
+
+
 @pytest.mark.parametrize("s", ["Click Submit Actually Stop.", "click submit, actually stop", "stop", "Cancel.",
                                "click save, cancel", "type hello world, actually stop"])
 def test_a1_spoken_stop_still_cancels(s):

@@ -142,7 +142,9 @@ def is_confirm(s: str) -> bool:
 
 
 def has_correction(s: str) -> bool:
-    return any(w in CORRECTIONS for w in words(s))
+    """A correction word, except stop/cancel when it is what is clicked ('click cancel')."""
+    w = words(s)
+    return any(t in CORRECTIONS and not (t in STOP_WORDS and _is_click_object(w, i)) for i, t in enumerate(w))
 
 
 def is_type_command(s: str) -> bool:

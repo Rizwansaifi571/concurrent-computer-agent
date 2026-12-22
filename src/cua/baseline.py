@@ -14,19 +14,15 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from . import text, winapi
+from . import winapi
 from .asr import SpeechListener, TranscriptEvent
-from .capture import FrameSource, crop_bgr, encode_jpeg, patch_mean_diff, region_mean_diff
+from .capture import FrameSource, crop_bgr, encode_jpeg
 from .config import Settings, load_api_key
 from .events import EventLog, now_ns
 from .execute import Executor, TargetWindow
 from .llm import Planner
-from .protocol import ActionEnvelope, is_expired
-from .safety import EStop, Verdict, check_policy
-
-
-def _ms(a: Optional[int], b: Optional[int]) -> Optional[float]:
-    return round((b - a) / 1e6, 1) if a is not None and b is not None else None
+from .pipeline import DONE, act, infer, ms, resolve_instruction, take_shot
+from .safety import EStop
 
 
 class Agent:
@@ -47,6 +43,7 @@ class Agent:
         self.revalidations = 0        # actions on a frame older than expiry_ms that passed the re-check
         self.pending_confirm: Optional[tuple[str, int]] = None  # (instruction, t_ns) awaiting 'confirm'
         self.names_fn = None          # () -> list of visible control names, or None if unknown
+        self.executing = False        # True while input is being sent: nothing may cancel then
 
     def visible_names(self) -> Optional[list[str]]:
         return self.names_fn() if self.names_fn else None
@@ -124,110 +121,27 @@ async def run_command(agent: Agent, wav: Path, win: TargetWindow, case: str) -> 
         return await _finish(agent, r, info, tr)
     r["transcript"], r["t_final_ns"] = final.text, final.t_ns
 
-    if agent.estop.check():
-        r.update(status="STOPPED", code="ESTOP")
+    # Stop / confirm rules; a destructive target is only clicked after a separate, later "confirm"
+    # (within 10 s), and the original instruction is then re-planned on a fresh frame.
+    instruction, confirmed, stop = resolve_instruction(agent, final.text)
+    if stop:
+        r.update(status=stop[0], code=stop[1])
         return await _finish(agent, r, info, tr)
-    if text.is_spoken_stop(final.text):
-        agent.pending_confirm = None
-        r.update(status="CANCELLED", code="SPOKEN_STOP")
-        return await _finish(agent, r, info, tr)
-
-    # A destructive target is only clicked after a separate, later "confirm" (within 10 s); the
-    # original instruction is re-planned on a fresh frame.
-    instruction, confirmed = final.text, False
-    if text.is_confirm(final.text):
-        pend, agent.pending_confirm = agent.pending_confirm, None
-        if not pend or now_ns() - pend[1] > 10e9:
-            r.update(status="NOOP", code="NOTHING_TO_CONFIRM")
-            return await _finish(agent, r, info, tr)
-        instruction, confirmed = pend[0], True
+    if confirmed:
         r["confirmed_instruction"] = instruction
-    agent.pending_confirm = None
 
-    # 2-4. Frame -> Gemini -> screen check; re-infer once on a fresh frame if the screen changed
-    env = None
+    # Frame -> Gemini -> checks -> act -> verify; re-infer once on a fresh frame if the target moved
     for attempt in (1, 2):
-        t_take = now_ns()
-        frame = agent.capture.latest()
-        vis = win.visible()
-        if not vis.ok:
-            r.update(status="REJECTED", code=vis.code, reason=vis.reason)
-            return await _finish(agent, r, info, tr)
-        if not await agent.executor.call(agent.executor.unobstructed, win):
-            r.update(status="REJECTED", code="WINDOW_OBSTRUCTED")
-            return await _finish(agent, r, info, tr)
-        bgr, (ox, oy) = crop_bgr(frame, win.rect())
-        jpeg = encode_jpeg(bgr, s.jpeg_quality)
-        t_enc = now_ns()
-        agent.requests += 1
-        r["requests"] += 1
-        res = await agent.planner.plan(jpeg, instruction, tr)
-        t_plan = now_ns()
-        log.emit("llm_done", attempt=attempt, total_ms=res.total_ms, ttft_ms=res.ttft_ms, tries=res.attempts,
-                 error=res.error, detail=res.detail[:200], action=res.action.model_dump() if res.action else None,
-                 usage=res.usage, crop=[bgr.shape[1], bgr.shape[0]], **tr)
-        r.update(C_ms=_ms(t_take, t_enc), G_ms=res.total_ms, G_ttft_ms=res.ttft_ms, llm_tries=res.attempts,
-                 action=res.action.model_dump(exclude_none=True) if res.action else None, usage=res.usage)
-        if res.error or res.action is None:
-            r.update(status="FAILED", code=res.error or "NO_ACTION", detail=res.detail[:200])
-            return await _finish(agent, r, info, tr)
-        env = ActionEnvelope(res.action, final.utt_id, final.rev, frame.seq, frame.captured_ns, t_take,
-                             bgr.shape[1], bgr.shape[0], ox, oy, usage=res.usage)
-        if res.action.action in ("noop", "wait"):
-            r.update(status="NOOP", code="MODEL_NOOP", t_plan_ns=t_plan)
-            return await _finish(agent, r, info, tr)
-        t_v0 = now_ns()
-        px = env.map_point()
-        newer = agent.drain_newer(final)
-        if newer:
-            r.update(status="REJECTED", code="STALE_REV", newer=[e.text for e in newer])
-            return await _finish(agent, r, info, tr)
-        expired = is_expired(t_take, now_ns(), s.expiry_ms)
-        if expired and agent.strict_expiry:
-            r.update(status="REJECTED", code="EXPIRED")
-            return await _finish(agent, r, info, tr)
-        diff = patch_mean_diff(frame, agent.capture.latest(), *px, s.roi_px) if px else 0.0
-        r.update(px=px, roi_diff=round(diff, 2), expired=expired, revalidated=expired)
-        if expired:
-            agent.revalidations += 1
-            log.emit("expired_revalidated", age_ms=_ms(t_take, now_ns()), roi_diff=round(diff, 2), **tr)
-        if diff <= s.roi_max_mean_diff:
+        shot, rejected = await take_shot(agent, win)
+        if rejected:
+            r.update(status="REJECTED", code=rejected.code, reason=rejected.reason)
             break
-        log.emit("screen_changed", attempt=attempt, roi_diff=diff, **tr)
-        if attempt == 2:
-            r.update(status="REJECTED", code="ROI_CHANGED")
-            return await _finish(agent, r, info, tr)
-    assert env is not None
-
-    # 5. Policy, then act on the executor thread (window check + SendInput)
-    names = await agent.executor.call(agent.visible_names)
-    policy: Verdict = check_policy(env.payload, instruction, names, confirmed)
-    if policy.code == "NEEDS_CONFIRM":
-        agent.pending_confirm = (instruction, now_ns())
-    if policy.ok and env.payload.action == "type":
-        # type the spoken words (lower-case unless "capital"), not the model's copy of them
-        env.payload = env.payload.model_copy(update={"text": text.typed_payload(instruction)})
-    before = agent.capture.latest()
-    t_v1 = now_ns()
-    er = await agent.executor.run(env, win, policy)
-    t_done = now_ns()
-    r.update(V_ms=round((_ms(t_v0, t_v1) or 0.0) + (er.precheck_ms or 0.0), 2), X_ms=er.sendinput_ms, control=er.control,
-             status=er.status, code=er.code, reason=er.reason, t_exec_done_ns=t_done)
-    log.emit("exec_done", status=er.status, code=er.code, reason=er.reason, px=env.px,
-             precheck_ms=er.precheck_ms, sendinput_ms=er.sendinput_ms, **tr)
-
-    # 6. Verify: the window region must change within verify_timeout (generic check; the
-    #    benchmark adds an exact oracle from the test app)
-    if er.status == "EXECUTED":
-        changed = False
-        rect = win.rect()
-        while _ms(t_done, now_ns()) < s.verify_timeout_s * 1000:
-            f = agent.capture.latest()
-            if f.seq != before.seq and region_mean_diff(before, f, rect) > 0.05:
-                changed = True
-                break
-            await asyncio.sleep(0.02)
-        r.update(frame_changed=changed, verify_ms=_ms(t_done, now_ns()))
+        r["requests"] += 1
+        r.setdefault("t_call_used_ns", now_ns())
+        res = await infer(agent, shot, instruction, tr, "final")
+        if await act(agent, win, shot, res, final.utt_id, final.rev, instruction, confirmed, tr, r, attempt,
+                     stale=lambda: agent.drain_newer(final)) == DONE:
+            break
     return await _finish(agent, r, info, tr)
 
 
@@ -236,8 +150,8 @@ async def _finish(agent: Agent, r: dict, info, tr: dict) -> dict:
     await asyncio.to_thread(info.done.wait, 30)
     se = info.speech_end_ns
     r["speech_end_est_ns"] = se
-    r["F_est_ms"] = _ms(se, r.get("t_final_ns"))
-    r["E2E_est_ms"] = _ms(se, r.get("t_exec_done_ns"))  # speech end (energy estimate) -> SendInput done
+    r["F_est_ms"] = ms(se, r.get("t_final_ns"))
+    r["E2E_est_ms"] = ms(se, r.get("t_exec_done_ns"))  # speech end (energy estimate) -> SendInput done
     agent.log.emit("cmd_done", **{k: v for k, v in r.items() if k not in ("case",)}, **tr)
     return r
 

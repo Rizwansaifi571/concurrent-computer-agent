@@ -7,6 +7,7 @@ feeding happens on this module's thread and never blocks capture or inference.
 """
 from __future__ import annotations
 
+import itertools
 import queue
 import threading
 import time
@@ -40,15 +41,20 @@ class ReplayInfo:
     done: threading.Event = field(default_factory=threading.Event)
 
 
+_UTT_IDS = itertools.count(1)  # Moonshine line ids restart with every stream; ours never repeat
+
+
 class _Bridge(TranscriptEventListener):
     def __init__(self, emit: Callable[[TranscriptEvent], None]):
         self.emit = emit
         self.revs: dict[int, int] = {}
+        self.ids: dict[int, int] = {}
 
     def _send(self, line, final: bool) -> None:
-        rev = self.revs.get(line.line_id, 0) + 1
-        self.revs[line.line_id] = rev
-        self.emit(TranscriptEvent(line.line_id, rev, line.text, final, time.perf_counter_ns()))
+        uid = self.ids.setdefault(line.line_id, next(_UTT_IDS))
+        rev = self.revs.get(uid, 0) + 1
+        self.revs[uid] = rev
+        self.emit(TranscriptEvent(uid, rev, line.text, final, time.perf_counter_ns()))
 
     def on_line_text_changed(self, e):
         if not e.line.is_complete:
