@@ -185,7 +185,7 @@ async def main(a: argparse.Namespace) -> None:
                     r = {"error": "HTTP_429" if "429" in msg else "CALL_FAILED", "detail": msg[:300]}
                 r.update(call=i, warm=i > 0, target=target, media=a.media, image=size,
                          keepalive_s=a.keepalive, interval_s=a.interval,
-                         new_tcp_conns=conns.count - before, run=a.run,
+                         new_tcp_conns=conns.count - before, run=a.run, tier=a.tier,
                          ts=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
                 rows.append(r)
                 f.write(json.dumps(r) + "\n")
@@ -231,4 +231,5 @@ if __name__ == "__main__":
                    help="idle keep-alive expiry in seconds; 0 = httpx2 default (5 s)")
     p.add_argument("--scale", type=float, default=1.0, help="downscale factor for the image")
     p.add_argument("--run", default="", help="free-text label stored with each row")
+    p.add_argument("--tier", default="unknown", help="quota tier as shown in AI Studio, e.g. free or tier1")
     asyncio.run(main(p.parse_args()))

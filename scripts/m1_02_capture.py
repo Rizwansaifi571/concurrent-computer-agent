@@ -57,7 +57,7 @@ def main(a: argparse.Namespace) -> None:
     @cap.event
     def on_frame_arrived(frame: Frame, capture_control: InternalCaptureControl):
         t = time.perf_counter_ns()
-        img = frame.frame_buffer[:, :, :3].copy()  # MUST copy: the view points at native memory
+        img = frame.frame_buffer.copy()  # MUST copy (native memory); full BGRA is contiguous, so fast
         copy_ms.append((time.perf_counter_ns() - t) / 1e6)
         with lock:  # single latest-frame slot, overwritten, never queued
             slot["img"], slot["wh"] = img, (frame.width, frame.height)
@@ -80,7 +80,8 @@ def main(a: argparse.Namespace) -> None:
         raise SystemExit("No frames arrived. Try --monitor-index 1, or the dxcam fallback.")
 
     with lock:
-        img, wh, n = slot["img"], slot["wh"], slot["seq"]
+        bgra, wh, n = slot["img"], slot["wh"], slot["seq"]
+    img = cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)  # convert once, only when a frame is used
 
     # INFER-side cost: resize to 1280x720 and JPEG-encode, median of 20
     enc_ms, jpeg_len = [], 0

@@ -84,11 +84,14 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   measured p50 10.35 ms (static) and 10.42 ms (moving).
 - **Cause:** About 6 MB per copy. At 30 fps that keeps roughly a third of one core busy
   on the capture thread, even when no inference is running.
-- **Fix (planned for M2, not yet measured):** In the callback, write straight into a
-  smaller array (for example `cv2.resize` from the view to 1280x720, or a cheap
-  thumbnail for change detection) so the copy and the downscale are one step; or skip
-  frames when nothing reads the slot.
-- **Evidence:** `logs/m1_capture.jsonl`.
+- **Fix:** Copy the whole BGRA buffer instead of slicing to BGR. The view is C-contiguous,
+  so `frame_buffer.copy()` is one block copy, while `[:, :, :3].copy()` is a strided copy.
+  Convert BGRA to BGR only when INFER takes a frame. Measured on the same 119 real frames:
+  BGR slice copy p50 14.07 ms, BGRA copy p50 1.51 ms, `np.copyto` into a reused buffer p50
+  0.55 ms; deferred `cvtColor` p50 1.63 ms (n=20), pixels identical. Kept `.copy()`: the
+  reused buffer is faster but a reader could see a half-written frame without double
+  buffering.
+- **Evidence:** `logs/m1_capture.jsonl`, `logs/m1_frame_copy.jsonl` (`scripts/m1_05_frame_copy.py`).
 
 ## 6. Moonshine word timestamps did not line up with line times
 
@@ -126,3 +129,13 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   a negative virtual-desktop origin.
 - **Evidence:** `tests/test_coords.py` (19 passing). The real landing pixel is checked with
   `GetCursorPos` after each click in `m1_04_click_verify.py` (`landed_exact`).
+
+## 9. SendInput call time varies from under 1 ms to over 70 ms
+
+- **Symptom:** In 10 live clicks, the single `SendInput` call (move + down + up) took
+  p50 8.97 ms, p90 71.66 ms, max 73.10 ms, min 0.84 ms. All 10 clicks landed and verified.
+- **Cause:** Not proven. SendInput returns only after low-level mouse hooks installed by
+  other programs have processed the events; monitoring and overlay software running on
+  this laptop may install such hooks. **Unverified.**
+- **Fix:** None yet. X is reported with its spread, not just the median.
+- **Evidence:** `logs/m1_click.jsonl`.
