@@ -146,3 +146,11 @@ def test_estop_latches_on_trigger_and_corner():
     assert e.check() and "corner" in e.reason
     pos["p"] = (800, 600)        # moving away does not clear it: latched until rearm
     assert e.check()
+
+
+def test_click_needs_matching_enabled_control():
+    from cua.safety import check_control
+    assert check_control({"name": "Save", "enabled": True}, "Save button").ok
+    assert check_control({"name": "Submit", "enabled": True}, "Save").code == "NAME_MISMATCH"   # moved
+    assert check_control({"name": "", "enabled": True}, "Save").code == "NAME_MISMATCH"
+    assert check_control({"name": "Save", "enabled": False}, "Save").code == "DISABLED"

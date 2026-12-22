@@ -1,9 +1,17 @@
 """Benchmark target window and its client.
 
-Run as a script, it is a DPI-aware Tk app with Save, Cancel, Submit, Red and Blue buttons, a
-text box and a scrollable list. Every state change is printed to stdout as one JSON line with a
+Run as a script, it is a Qt (PySide6, benchmark-only dependency) app with Save, Cancel, Submit,
+Red and Blue buttons, a "Name" text box and a scrollable "Items" list. Qt exposes these to UI
+Automation with their names (Tk did not: CHALLENGES.md #10). Widgets sit at fixed positions so
+tests can move them. Every state change is printed to stdout as one JSON line with a
 perf_counter_ns timestamp (comparable with the agent's clock) and shown in the window title.
-It reads commands from stdin: "reset", "quit".
+
+stdin commands:
+  reset                      clear text, scroll to top, default layout, all buttons enabled
+  quit
+  move <Button> <delay_ms>   after the delay, move that button to the free strip
+  layout <0|1>               0 = default, 1 = rows swapped and reversed
+  disable <Button> / enable <Button>
 
 Imported, TestApp starts that process and collects its events (the oracle for verification).
 """
@@ -18,6 +26,15 @@ import time
 from typing import Optional
 
 TITLE = "SCOGO-TEST"
+BUTTONS = ("Save", "Cancel", "Submit", "Red", "Blue")
+# (x, y, w, h) in window client coordinates, per layout
+LAYOUTS = {
+    0: {"Save": (60, 20, 120, 50), "Cancel": (220, 20, 120, 50), "Submit": (380, 20, 120, 50),
+        "Red": (140, 90, 120, 50), "Blue": (300, 90, 120, 50)},
+    1: {"Blue": (140, 20, 120, 50), "Red": (300, 20, 120, 50),
+        "Submit": (60, 90, 120, 50), "Cancel": (220, 90, 120, 50), "Save": (380, 90, 120, 50)},
+}
+COLOURS = {"Red": "#d62828", "Blue": "#1d4ed8"}
 
 
 class TestApp:
@@ -73,86 +90,118 @@ class TestApp:
 
 
 def _main() -> None:
-    import ctypes
     import os
-    import tkinter as tk
 
-    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-    root = tk.Tk()
-    root.title(f"{TITLE} | ready")
-    root.geometry("560x520+520+180")
-    root.attributes("-topmost", True)
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QListWidget, QPushButton, QWidget
+
+    app = QApplication(sys.argv)
+    win = QWidget()
+    win.setWindowTitle(f"{TITLE} | ready")
+    win.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+    win.setFixedSize(560, 520)
+    win.move(520, 180)
+    state = {"layout": 0}
 
     def emit(ev: str, **kw) -> None:
         print(json.dumps({"ev": ev, "t_ns": time.perf_counter_ns(), **kw}), flush=True)
-        if ev not in ("ready",):
-            root.title(f"{TITLE} | {ev} {kw.get('target', kw.get('value', kw.get('top', '')))}")
+        if ev != "ready":
+            win.setWindowTitle(f"{TITLE} | {ev} {kw.get('target', kw.get('value', kw.get('top', '')))}")
 
-    row1 = tk.Frame(root)
-    row1.pack(pady=(16, 6))
-    for name in ("Save", "Cancel", "Submit"):
-        tk.Button(row1, text=name, width=10, height=2, font=("Segoe UI", 11),
-                  command=lambda n=name: emit("click", target=n)).pack(side="left", padx=10)
-    row2 = tk.Frame(root)
-    row2.pack(pady=6)
-    for name, colour in (("Red", "#d62828"), ("Blue", "#1d4ed8")):
-        tk.Button(row2, text=name, width=10, height=2, font=("Segoe UI", 11, "bold"), fg="white",
-                  bg=colour, activebackground=colour, activeforeground="white",
-                  command=lambda n=name: emit("click", target=n)).pack(side="left", padx=10)
+    def screen_rect(w) -> list[int]:
+        r = w.rect()
+        tl = w.mapToGlobal(r.topLeft())
+        dpr = w.devicePixelRatioF()
+        return [round(tl.x() * dpr), round(tl.y() * dpr), round((tl.x() + r.width()) * dpr),
+                round((tl.y() + r.height()) * dpr)]
 
-    form = tk.Frame(root)
-    form.pack(pady=8)
-    tk.Label(form, text="Name", font=("Segoe UI", 11)).pack(side="left", padx=6)
-    var = tk.StringVar()
-    entry = tk.Entry(form, textvariable=var, width=30, font=("Segoe UI", 11))
-    entry.pack(side="left")
-    var.trace_add("write", lambda *_: emit("text", value=var.get()))
+    buttons = {}
+    for name in BUTTONS:
+        b = QPushButton(name, win)
+        b.setAccessibleName(name)
+        if name in COLOURS:
+            b.setStyleSheet(f"background:{COLOURS[name]}; color:white; font-weight:bold; font-size:15px;")
+        else:
+            b.setStyleSheet("font-size:15px;")
+        b.clicked.connect(lambda _=False, n=name: emit("click", target=n))
+        buttons[name] = b
 
-    lf = tk.Frame(root)
-    lf.pack(pady=8, fill="both", expand=True, padx=40)
-    sb = tk.Scrollbar(lf)
-    sb.pack(side="right", fill="y")
-    lb = tk.Listbox(lf, height=8, font=("Segoe UI", 11), yscrollcommand=sb.set)
+    def apply_layout(n: int) -> None:
+        state["layout"] = n
+        for name, (x, y, w, h) in LAYOUTS[n].items():
+            buttons[name].setGeometry(x, y, w, h)
+
+    label = QLabel("Name", win)
+    label.setGeometry(60, 165, 60, 30)
+    entry = QLineEdit(win)
+    entry.setAccessibleName("Name")
+    entry.setGeometry(130, 165, 370, 30)
+    entry.textChanged.connect(lambda t: emit("text", value=t))
+    items = QListWidget(win)
+    items.setAccessibleName("Items")
+    items.setGeometry(60, 260, 440, 240)
     for i in range(1, 61):
-        lb.insert("end", f"Item {i:02d}")
-    lb.pack(side="left", fill="both", expand=True)
-    sb.config(command=lb.yview)
-    last = {"top": 0.0}
+        items.addItem(f"Item {i:02d}")
+    items.verticalScrollBar().valueChanged.connect(
+        lambda v: emit("scroll", top=round(v / items.count(), 4)))
+    apply_layout(0)
 
-    def poll_scroll() -> None:
-        top = round(lb.yview()[0], 4)
-        if top != last["top"]:
-            last["top"] = top
-            emit("scroll", top=top)
-        root.after(30, poll_scroll)
+    def move_button(name: str) -> None:
+        b = buttons[name]
+        old = screen_rect(b)
+        x = 60 if b.x() > 250 else 380  # the free strip between the text box and the list
+        b.setGeometry(x, 205, 120, 45)
+        emit("moved", target=name, old=old, new=screen_rect(b))
 
     def handle(cmd: str) -> None:
-        if cmd == "reset":
-            var.set("")
-            lb.yview_moveto(0)
-            last["top"] = 0.0
-            root.title(f"{TITLE} | ready")
+        parts = cmd.split()
+        if not parts:
+            return
+        if parts[0] == "reset":
+            apply_layout(0)
+            for b in buttons.values():
+                b.setEnabled(True)
+            entry.clear()
+            items.scrollToTop()
+            win.setWindowTitle(f"{TITLE} | ready")
             emit("reset")
-        elif cmd == "quit":
-            root.destroy()
+        elif parts[0] == "quit":
+            app.quit()
+        elif parts[0] == "move" and len(parts) == 3 and parts[1] in buttons:
+            QTimer.singleShot(int(parts[2]), lambda n=parts[1]: move_button(n))
+            emit("move_scheduled", target=parts[1], delay_ms=int(parts[2]))
+        elif parts[0] == "layout" and len(parts) == 2 and int(parts[1]) in LAYOUTS:
+            apply_layout(int(parts[1]))
+            emit("layout", value=int(parts[1]))
+        elif parts[0] in ("disable", "enable") and len(parts) == 2 and parts[1] in buttons:
+            buttons[parts[1]].setEnabled(parts[0] == "enable")
+            emit(parts[0], target=parts[1])
+
+    inbox: queue.Queue = queue.Queue()
 
     def stdin_reader() -> None:
         for line in sys.stdin:
-            root.after(0, handle, line.strip())
+            inbox.put(line.strip())
+        inbox.put("quit")  # parent gone
+
+    def pump() -> None:
+        while not inbox.empty():
+            handle(inbox.get_nowait())
 
     def ready() -> None:
-        root.update_idletasks()
-        # Tk exposes the entry to UI Automation only as an unnamed pane, so report its screen centre
-        # here for test setup (focusing it before the typing case).
-        entry_center = [entry.winfo_rootx() + entry.winfo_width() // 2, entry.winfo_rooty() + entry.winfo_height() // 2]
-        print(json.dumps({"ev": "ready", "t_ns": time.perf_counter_ns(), "hwnd": int(root.wm_frame(), 16),
-                          "pid": os.getpid(), "entry_center": entry_center}), flush=True)
+        r = screen_rect(entry)
+        print(json.dumps({"ev": "ready", "t_ns": time.perf_counter_ns(), "hwnd": int(win.winId()),
+                          "pid": os.getpid(), "entry_center": [(r[0] + r[2]) // 2, (r[1] + r[3]) // 2]}),
+              flush=True)
 
     threading.Thread(target=stdin_reader, daemon=True).start()
-    root.after(300, ready)
-    root.after(300, poll_scroll)
-    root.after(15 * 60 * 1000, root.destroy)  # never outlive a session by more than 15 minutes
-    root.mainloop()
+    timer = QTimer()
+    timer.timeout.connect(pump)
+    timer.start(20)
+    win.show()
+    QTimer.singleShot(300, ready)
+    QTimer.singleShot(15 * 60 * 1000, app.quit)  # never outlive a session by more than 15 minutes
+    app.exec()
 
 
 if __name__ == "__main__":

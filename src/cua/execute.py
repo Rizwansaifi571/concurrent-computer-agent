@@ -18,9 +18,11 @@ import uiautomation as auto
 
 from . import winapi
 from .protocol import ActionEnvelope
-from .safety import EStop, Verdict, check_window, window_visible
+from .safety import EStop, Verdict, check_control, check_window, window_visible
 
 _local = threading.local()
+USER_CONTROLS = {"ButtonControl", "EditControl", "ListControl", "CheckBoxControl", "RadioButtonControl",
+                 "ComboBoxControl", "HyperlinkControl", "MenuItemControl", "TabItemControl"}
 
 
 def _init_uia() -> None:
@@ -72,6 +74,31 @@ class Executor:
         top = c.GetTopLevelControl()
         return c.ControlTypeName, c.ProcessId, (top.NativeWindowHandle if top else None), c.Name
 
+    @staticmethod
+    def control_info(x: int, y: int) -> dict:
+        c = auto.ControlFromPoint(x, y)
+        if not c:
+            return {}
+        top = c.GetTopLevelControl()
+        return {"type": c.ControlTypeName, "name": c.Name, "enabled": bool(c.IsEnabled), "pid": c.ProcessId,
+                "top": top.NativeWindowHandle if top else None}
+
+    @staticmethod
+    def visible_controls(win: TargetWindow) -> list[dict]:
+        """Named controls in the window's client area, read from UI Automation (no model call).
+        Title-bar buttons (Minimize, Maximize, Close) are excluded, so they can never be targets."""
+        root = auto.ControlFromHandle(win.hwnd)
+        out = []
+        for c in (root.GetChildren() if root else []):
+            if c.ControlTypeName in USER_CONTROLS and c.Name:
+                r = c.BoundingRectangle
+                out.append({"name": c.Name, "type": c.ControlTypeName, "enabled": bool(c.IsEnabled),
+                            "rect": (r.left, r.top, r.right, r.bottom)})
+        return out
+
+    def visible_names(self, win: TargetWindow) -> list[str]:
+        return sorted({c["name"] for c in self.visible_controls(win)})
+
     def unobstructed(self, win: TargetWindow, inset: int = 12) -> bool:
         """True if the window's centre and four inset corners all belong to the window, so a crop
         of the screen shows only our window and nothing private from other apps."""
@@ -109,8 +136,11 @@ class Executor:
             return ExecResult("REJECTED", vis.code, vis.reason, _ms(t0, time.perf_counter_ns()))
         if p.action in ("click", "double_click", "move", "scroll"):
             assert env.px is not None
-            ctype, pid, top, _name = self.control_at(*env.px)
-            v = check_window(env.px, win.rect(), pid, top, win.pid, win.hwnd)
+            ci = self.control_info(*env.px)
+            ctype = ci.get("type")
+            v = check_window(env.px, win.rect(), ci.get("pid"), ci.get("top"), win.pid, win.hwnd)
+            if v.ok and p.action in ("click", "double_click"):
+                v = check_control(ci, p.target)
         else:  # type / key go to the focused control: our window must be in front
             ctype = None
             fg = winapi.foreground_hwnd()

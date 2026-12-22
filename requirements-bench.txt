@@ -1,0 +1,2 @@
+# Benchmark-only dependencies (not needed to run the agent)
+PySide6-Essentials==6.12.1   # bench/test_app.py: a test window UI Automation can read (LGPL-3.0)

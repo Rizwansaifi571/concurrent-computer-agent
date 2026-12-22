@@ -210,3 +210,29 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   F and S are estimates from an energy-based end of speech). Pass gap 554 -> 103 ms,
   F p50 595 -> 426 ms, S p50 +412 -> +96 ms, accuracy 7/8 in every setting, CPU
   0.33 -> 0.68 cores.
+
+## 15. Test app rebuilt with Qt so UI Automation sees control names
+
+- **Symptom:** With Tk, UI Automation could not name any control (#10), so the agent could
+  not check "the control under the point is called Save" before clicking.
+- **Cause:** Tk draws its own widgets; Qt 6 implements UI Automation providers.
+- **Fix:** `bench/test_app.py` now uses PySide6 (benchmark-only, `requirements-bench.txt`).
+  UI Automation lists `ButtonControl 'Save'`... `'Blue'`, `EditControl 'Name'`,
+  `ListControl 'Items'` with `ListItemControl 'Item 01'`..., and reports disabled buttons.
+  Before a click the executor now requires the control's name to equal the target and the
+  control to be enabled (`NAME_MISMATCH`, `DISABLED`); title-bar buttons are never targets.
+  New app commands: `move <Button> <delay_ms>`, `layout <0|1>`, `disable/enable <Button>`.
+- **Evidence:** UIA tree dump of the Qt window; synthetic baseline run
+  `m1e2e-synthetic-072d6c`: 4/5 correct, Blue clicked for "red know blue" (last-named rule).
+
+## 16. Unexplained Blue click during a cancelled command
+
+- **Symptom:** In `m1e2e-synthetic-072d6c`, case 5 ("click submit, actually stop") was
+  cancelled before any request or input, yet the test app reported a click on Blue after
+  its reset. The agent's log has no input for that case.
+- **Cause:** Not found. Blue had keyboard focus after case 4 clicked it; in Qt a Space key
+  press also clicks the focused button, so any key press reaching the window would do this.
+  **Unverified.** Not reproduced in `m1e2e-synthetic-0e52b5`.
+- **Fix:** None yet. The runner now logs every app event with its timestamp
+  (`app_events`), so a repeat can be placed exactly.
+- **Evidence:** `logs/m1_e2e.jsonl`.

@@ -79,6 +79,7 @@ async def main(a: argparse.Namespace) -> None:
     info = app.start()
     win = TargetWindow(info["hwnd"], info["pid"])
     agent = Agent(s, log, strict_expiry=a.strict_expiry)
+    agent.names_fn = lambda: agent.executor.visible_names(win)
     results = []
     try:
         await agent.start()
@@ -101,7 +102,9 @@ async def main(a: argparse.Namespace) -> None:
             home = winapi.cursor_pos()
             r = await run_command(agent, wav, win, name)
             await asyncio.sleep(1.0)  # let late UI events arrive
-            ok, seen = judge(name, app.drain())
+            evs = app.drain()
+            log.emit("app_events", case=name, events=evs)
+            ok, seen = judge(name, evs)
             winapi.restore_cursor(*home)
             r.update(expected=expected, oracle=seen, correct=ok)
             log.emit("oracle", case=name, correct=ok, seen=seen, label=a.label)

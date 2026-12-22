@@ -118,6 +118,16 @@ def check_window(px: Optional[tuple[int, int]], rect: tuple[int, int, int, int],
     return Verdict(True)
 
 
+def check_control(info: dict, target: str) -> Verdict:
+    """Right before a click: the control under the point must carry the intended target's name
+    and be enabled (UI Automation, Part C). Catches a button that moved during inference."""
+    if text.name_words(info.get("name") or "") != text.name_words(target):
+        return Verdict(False, "NAME_MISMATCH", f"control under the point is {info.get('name')!r}, not {target!r}")
+    if not info.get("enabled", False):
+        return Verdict(False, "DISABLED", f"{target!r} is disabled")
+    return Verdict(True)
+
+
 class EStop:
     """Latched emergency stop. Once triggered, every action is refused until rearm()."""
 
