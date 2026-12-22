@@ -28,7 +28,7 @@ import numpy as np
 
 from . import text
 from .events import now_ns
-from .pipeline import DONE, Shot, act, infer, resolve_instruction, take_shot
+from .pipeline import DONE, Shot, act, fast_path_target, infer, plan_final, resolve_instruction, take_shot
 
 MAX_SPEC = 3
 # Input tokens of one crop request, measured in the synthetic runs (usage.in_tok 440-442). Used only
@@ -151,9 +151,12 @@ class Orchestrator:
         if cmd.stop or text.has_correction(ev.text):
             self._cancel_spec(u, "stop" if cmd.stop else "correction")
             return
-        sig = signature(cmd, ev.text, self.names())
+        names = self.names()
+        sig = signature(cmd, ev.text, names)
         if sig is None:
             return
+        if self.ctx.s.fast_path and fast_path_target(ev.text, [{"name": n, "enabled": True} for n in names]):
+            return  # fast-path mode: this click will not need the model, so do not speculate
         if u.spec and u.spec.sig != sig:
             self._cancel_spec(u, "meaning_changed")
         if u.spec is None and u.started < MAX_SPEC and not self.ctx.estop.check():
@@ -208,6 +211,9 @@ class Orchestrator:
                 r.update(status=stop[0], code=stop[1])
                 return
             sig = signature(text.parse_command(instruction), instruction, self.names())
+            if ctx.s.fast_path and fast_path_target(
+                    instruction, await ctx.executor.call(ctx.executor.visible_controls, self.win)):
+                self._cancel_spec(u, "fast_path")  # plan_final below takes the fast path
             sp = u.spec
             shot: Optional[Shot] = None
             res = None
@@ -224,7 +230,7 @@ class Orchestrator:
                     r.update(status="REJECTED", code=rejected.code, reason=rejected.reason)
                     return
                 r["t_call_used_ns"] = now_ns()
-                res = await infer(ctx, shot, instruction, tr, "final")
+                res = await plan_final(ctx, self.win, shot, instruction, tr, "final")
             for attempt in (1, 2):
                 if await act(ctx, self.win, shot, res, u.utt_id, final.rev, instruction, confirmed, tr, r,
                              attempt, stale=lambda: [], on_exec=lambda: r.update(exec_started=True)) == DONE:
@@ -236,7 +242,7 @@ class Orchestrator:
                     r.update(status="REJECTED", code=rejected.code, reason=rejected.reason)
                     break
                 r["reinferred"] = True
-                res = await infer(ctx, shot, instruction, tr, "reinfer")
+                res = await plan_final(ctx, self.win, shot, instruction, tr, "reinfer")
         except asyncio.CancelledError:
             r.setdefault("status", "CANCELLED")
         except Exception as e:  # never lose a command silently: report it as a failure

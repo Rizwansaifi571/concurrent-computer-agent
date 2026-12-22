@@ -270,3 +270,22 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
 - **Cause:** Not found; not reproduced in the next four runs. **Unverified.**
 - **Fix:** The obstruction check now logs the point, control type and process name of what
   covers the window (never screen content), so a repeat can be identified.
+
+## 20. The slow tail of Gemini: hedging and a local fast path (optional modes)
+
+- **Symptom:** Warm Gemini calls range from about 1 s to over 13 s, with occasional 503s;
+  that tail, not orchestration, decides most end-to-end times.
+- **Simulation (offline, `bench/sim_hedge.py`, independent response times ASSUMED, 60 warm
+  low-media calls, failures count as infinitely slow):** no hedge P50 4353 / P90 13663 ms,
+  8.4% no answer; duplicate after 1000 ms P50 2078 / P90 7417 ms, 0.7% no answer, 1.85
+  requests per command; after 1500 ms P90 7506 ms at 1.60 requests per command. Slow
+  responses are likely correlated under congestion, so this probably overstates the gain.
+- **Fix (both OFF by default, reported separately from the same-model comparison):**
+  `--hedge MS` sends one duplicate when there is no first token after MS and uses the first
+  valid answer; `--fast-path` clicks a simple spoken click on exactly one enabled control
+  with that name without the model, through all the same checks, never for destructive
+  targets.
+- **Evidence (synthetic voice, click commands, one run each):** hedge 1000 ms: 2 duplicates
+  sent, the first request won both times (no gain, 2 extra requests) in a fast session.
+  Fast path: "click the Save button" 378 ms (sequential) and 349 ms (concurrent) from the
+  estimated end of speech to the click; the red/blue correction correctly used the model.

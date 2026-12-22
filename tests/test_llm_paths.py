@@ -94,3 +94,43 @@ def test_invalid_json_is_rejected():
     p, _, _ = make(['{"action":"click","x":10'])
     r = run(p)
     assert r.error == "SCHEMA_INVALID" and r.action is None
+
+
+# ---- optional hedge mode (--hedge), off by default ----
+
+def make_streams(script):
+    """script: one (first_token_delay_s, rest_delay_s) per call, in call order."""
+    p = Planner(Settings(), "fake-key-for-tests", FakeLog())
+    calls, cancelled = [], []
+
+    async def stream(**kw):
+        i = len(calls)
+        calls.append(i)
+        d1, d2 = script[i]
+
+        async def gen():
+            try:
+                await asyncio.sleep(d1)
+                yield SimpleNamespace(text=OK_JSON[:10], usage_metadata=None)
+                await asyncio.sleep(d2)
+                yield SimpleNamespace(text=OK_JSON[10:], usage_metadata=None)
+            except asyncio.CancelledError:
+                cancelled.append(i)
+                raise
+        return gen()
+
+    p.client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content_stream=stream)))
+    return p, calls, cancelled
+
+
+def test_hedge_sends_duplicate_when_no_first_token_and_cancels_the_loser():
+    p, calls, cancelled = make_streams([(2.0, 0.0), (0.05, 0.0)])
+    r = asyncio.run(p.plan_hedged(b"jpeg", "click save", {}, after_ms=200))
+    assert r.action.target == "Save" and r.hedged and r.requests == 2 and r.detail == "winner: duplicate"
+    assert calls == [0, 1] and cancelled == [0] and r.total_ms < 1000
+
+
+def test_no_hedge_when_first_token_arrives_in_time():
+    p, calls, _ = make_streams([(0.05, 0.3), (0.05, 0.0)])
+    r = asyncio.run(p.plan_hedged(b"jpeg", "click save", {}, after_ms=200))
+    assert r.action.target == "Save" and not r.hedged and r.requests == 1 and calls == [0]

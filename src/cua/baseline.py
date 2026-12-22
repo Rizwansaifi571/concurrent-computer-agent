@@ -21,7 +21,7 @@ from .config import Settings, load_api_key
 from .events import EventLog, now_ns
 from .execute import Executor, TargetWindow
 from .llm import Planner
-from .pipeline import DONE, act, infer, ms, resolve_instruction, take_shot
+from .pipeline import DONE, act, ms, plan_final, resolve_instruction, take_shot
 from .safety import EStop
 
 
@@ -138,7 +138,7 @@ async def run_command(agent: Agent, wav: Path, win: TargetWindow, case: str) -> 
             break
         r["requests"] += 1
         r.setdefault("t_call_used_ns", now_ns())
-        res = await infer(agent, shot, instruction, tr, "final")
+        res = await plan_final(agent, win, shot, instruction, tr, "final")
         if await act(agent, win, shot, res, final.utt_id, final.rev, instruction, confirmed, tr, r, attempt,
                      stale=lambda: agent.drain_newer(final)) == DONE:
             break

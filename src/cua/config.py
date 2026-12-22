@@ -5,6 +5,7 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 from dotenv import load_dotenv
 
@@ -32,6 +33,9 @@ class Settings:
     # decode cadence ~554 ms -> ~103 ms, F p50 595 -> 426 ms, same accuracy (estimates, n=8 WAVs).
     asr_update_interval: float = 0.1
     asr_options: tuple = (("transcription_interval", "0.1"), ("vad_window_duration", "0.25"))
+    # Optional modes, OFF by default and reported separately from the same-model comparison
+    hedge_after_ms: Optional[int] = None   # --hedge N
+    fast_path: bool = False                # --fast-path
     # Test window restriction
     window_title_prefix: str = "SCOGO-TEST"
     jpeg_quality: int = 80

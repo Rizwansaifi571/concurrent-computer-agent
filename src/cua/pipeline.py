@@ -15,8 +15,8 @@ from . import text
 from .capture import Frame, crop_bgr, encode_jpeg, patch_mean_diff, region_mean_diff
 from .events import now_ns
 from .llm import PlanResult
-from .protocol import ActionEnvelope, is_expired
-from .safety import Verdict, check_policy
+from .protocol import ActionEnvelope, ModelAction, is_expired
+from .safety import Verdict, check_policy, is_destructive
 
 RETRY = "retry"   # target moved: re-infer once on a fresh frame
 DONE = "done"
@@ -55,12 +55,51 @@ async def take_shot(ctx, win) -> tuple[Optional[Shot], Optional[Verdict]]:
 
 
 async def infer(ctx, shot: Shot, instruction: str, tr: dict, kind: str) -> PlanResult:
-    ctx.requests += 1
-    res = await ctx.planner.plan(shot.jpeg, instruction, tr)
+    ctx.requests += 1  # counted at the start: a cancelled request was still sent
+    hedge = ctx.s.hedge_after_ms
+    if hedge:
+        res = await ctx.planner.plan_hedged(shot.jpeg, instruction, tr, hedge)
+        ctx.requests += res.requests - 1
+    else:
+        res = await ctx.planner.plan(shot.jpeg, instruction, tr)
     ctx.log.emit("llm_done", kind=kind, instruction=instruction, total_ms=res.total_ms, ttft_ms=res.ttft_ms,
-                 tries=res.attempts, error=res.error, detail=res.detail[:200],
+                 tries=res.attempts, error=res.error, detail=res.detail[:200], hedged=res.hedged,
                  action=res.action.model_dump() if res.action else None, usage=res.usage, **tr)
     return res
+
+
+def fast_path_target(instruction: str, controls: list[dict]) -> Optional[dict]:
+    """Optional mode (--fast-path, off by default): a simple spoken click whose target is exactly
+    one enabled, visible control can be clicked without the model. None = use the model.
+    Simple = a click command that names only the target, with no correction or stop word.
+    Never for destructive targets."""
+    cmd = text.parse_command(instruction)
+    if cmd.kind != "click" or cmd.stop or text.has_correction(instruction):
+        return None
+    name = text.last_named(instruction, [c["name"] for c in controls])
+    if not name or text.meant_words(cmd) != set(text.name_words(name)):
+        return None
+    if is_destructive(ModelAction(action="click", x=0, y=0, target=name, conf=1.0)):
+        return None
+    same = [c for c in controls if text.name_words(c["name"]) == text.name_words(name)]
+    return same[0] if len(same) == 1 and same[0]["enabled"] else None
+
+
+async def plan_final(ctx, win, shot: Shot, instruction: str, tr: dict, kind: str) -> PlanResult:
+    """The model call on a final transcript, or the fast path when that mode is on and applies.
+    Either way the answer then goes through every check in act()."""
+    if ctx.s.fast_path:
+        t0 = now_ns()
+        c = fast_path_target(instruction, await ctx.executor.call(ctx.executor.visible_controls, win))
+        if c:
+            l, t, r_, b = c["rect"]
+            nx = min(999, max(0, int(((l + r_) // 2 - shot.ox) * 1000 / shot.w)))
+            ny = min(999, max(0, int(((t + b) // 2 - shot.oy) * 1000 / shot.h)))
+            res = PlanResult(ModelAction(action="click", x=nx, y=ny, target=c["name"], conf=1.0),
+                             attempts=0, total_ms=ms(t0, now_ns()) or 0.0, requests=0, detail="fast path, no model")
+            ctx.log.emit("fast_path", target=c["name"], total_ms=res.total_ms, **tr)
+            return res
+    return await infer(ctx, shot, instruction, tr, kind)
 
 
 def resolve_instruction(ctx, final_text: str) -> tuple[Optional[str], bool, Optional[tuple[str, str]]]:

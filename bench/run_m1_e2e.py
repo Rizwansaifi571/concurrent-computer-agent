@@ -14,6 +14,7 @@ Ctrl+Alt+X, or move the mouse into the top-left corner.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import asyncio
 import json
 import sys
@@ -106,8 +107,9 @@ async def run_concurrent(agent: Agent, orch: Orchestrator, wav: Path, case: str)
 
 
 async def main(a: argparse.Namespace) -> None:
-    s = Settings()
-    run_id = f"m1e2e-{a.label}-{uuid.uuid4().hex[:6]}"
+    s = dataclasses.replace(Settings(), hedge_after_ms=a.hedge or None, fast_path=a.fast_path)
+    mode = "main" if not (a.hedge or a.fast_path) else ("hedge" if a.hedge else "") + ("fastpath" if a.fast_path else "")
+    run_id = f"m1e2e-{a.label}-{mode}-{uuid.uuid4().hex[:6]}"
     log = EventLog(s.log_dir / "m1_e2e.jsonl", run_id)
     app = TestApp()
     info = app.start()
@@ -124,7 +126,8 @@ async def main(a: argparse.Namespace) -> None:
         orch = Orchestrator(agent, win, lambda: observer.names)
         time.sleep(0.5)
         await agent.warm(win)
-        log.emit("run_config", arches=arches, label=a.label, asr_options=dict(s.asr_options),
+        log.emit("run_config", arches=arches, label=a.label, mode=mode, hedge_after_ms=s.hedge_after_ms,
+                 fast_path=s.fast_path, asr_options=dict(s.asr_options),
                  asr_update_interval=s.asr_update_interval, model=s.model)
         for i, (name, expected, needs_focus) in enumerate(CASES):
             if a.only and name not in a.only.split(","):
@@ -176,7 +179,9 @@ async def main(a: argparse.Namespace) -> None:
         print(json.dumps({k: r.get(k) for k in keys if r.get(k) is not None}))
     if a.compare:
         f = lambda v: "-" if v is None else f"{v:.0f}"  # noqa: E731
-        print(f"\nSMOKE TEST ({a.label}, one run per case; F and S are estimates; S = model call start "
+        print(f"\nMODE: {mode}" + ("" if mode == "main" else " (optional mode: report separately, never as the "
+                                                              "same-model comparison)"))
+        print(f"SMOKE TEST ({a.label}, one run per case; F and S are estimates; S = model call start "
               "minus speech end, negative = before speech ended)")
         print(f"{'case':20} {'arch':11} {'F':>5} {'S':>6} {'G':>6} {'end->act':>8}  {'result':28} spec wasted")
         for r in results:
@@ -195,5 +200,9 @@ if __name__ == "__main__":
     p.add_argument("--only", default="", help="comma-separated case names")
     p.add_argument("--arch", choices=["sequential", "concurrent"], default="sequential")
     p.add_argument("--compare", action="store_true", help="both architectures, alternating order, one table")
+    p.add_argument("--hedge", type=int, default=0, metavar="MS",
+                   help="optional mode: duplicate request if no first token after MS (default off)")
+    p.add_argument("--fast-path", action="store_true",
+                   help="optional mode: simple click on one enabled named control without the model")
     p.add_argument("--strict-expiry", action="store_true", help="reject actions on frames older than 1500 ms")
     asyncio.run(main(p.parse_args()))

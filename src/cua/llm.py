@@ -46,6 +46,8 @@ class PlanResult:
     ttft_ms: Optional[float] = None
     total_ms: float = 0.0
     usage: dict = field(default_factory=dict)
+    requests: int = 1       # API requests this result cost (2 when a hedge was sent)
+    hedged: bool = False
 
 
 class Planner:
@@ -61,7 +63,8 @@ class Planner:
             thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL),
             media_resolution=MEDIA[settings.media_resolution], max_output_tokens=settings.max_output_tokens)
 
-    async def _once(self, jpeg: bytes, instruction: str, res: PlanResult, t0: int) -> None:
+    async def _once(self, jpeg: bytes, instruction: str, res: PlanResult, t0: int,
+                    first: Optional[asyncio.Event] = None) -> None:
         parts, usage = [], None
         stream = await self.client.aio.models.generate_content_stream(
             model=self.s.model,
@@ -70,6 +73,8 @@ class Planner:
         async for chunk in stream:
             if res.ttft_ms is None:
                 res.ttft_ms = round((time.perf_counter_ns() - t0) / 1e6, 1)
+                if first is not None:
+                    first.set()
             if chunk.text:
                 parts.append(chunk.text)
             if chunk.usage_metadata:
@@ -84,7 +89,8 @@ class Planner:
         except ValidationError as e:
             res.error, res.detail = "SCHEMA_INVALID", f"{raw[:200]} | {str(e)[:200]}"
 
-    async def plan(self, jpeg: bytes, instruction: str, trace: dict) -> PlanResult:
+    async def plan(self, jpeg: bytes, instruction: str, trace: dict,
+                   first: Optional[asyncio.Event] = None) -> PlanResult:
         """One inference. Retries once on 503; the retry counts in the latency. Cancellable."""
         res, t0 = PlanResult(), time.perf_counter_ns()
         try:
@@ -92,7 +98,7 @@ class Planner:
                 for attempt in range(1 + self.s.retries_on_503):
                     res.attempts = attempt + 1
                     try:
-                        await self._once(jpeg, instruction, res, t0)
+                        await self._once(jpeg, instruction, res, t0, first)
                         break
                     except errors.APIError as e:
                         if e.code == 503 and attempt < self.s.retries_on_503:
@@ -106,6 +112,42 @@ class Planner:
             res.error, res.detail = "NETWORK", repr(e)[:300]
         res.total_ms = round((time.perf_counter_ns() - t0) / 1e6, 1)
         return res
+
+    async def plan_hedged(self, jpeg: bytes, instruction: str, trace: dict, after_ms: int) -> PlanResult:
+        """Optional mode (--hedge, off by default): if the first call has no first token after
+        after_ms, send one identical duplicate; return the first valid answer, cancel the other."""
+        t0 = time.perf_counter_ns()
+        first = asyncio.Event()
+        a = asyncio.create_task(self.plan(jpeg, instruction, trace, first))
+        tasks = {a}
+        try:
+            waiter = asyncio.create_task(first.wait())
+            await asyncio.wait({a, waiter}, timeout=after_ms / 1000, return_when=asyncio.FIRST_COMPLETED)
+            waiter.cancel()
+            if a.done() or first.is_set():
+                return await a
+            self.log.emit("llm_hedge", after_ms=after_ms, **trace)
+            b = asyncio.create_task(self.plan(jpeg, instruction, trace))
+            tasks.add(b)
+            pending, results = set(tasks), []
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    r = t.result()
+                    results.append(r)
+                    if r.action is not None and not r.error:
+                        r.hedged, r.requests = True, 2
+                        r.detail = "winner: " + ("first" if t is a else "duplicate")
+                        r.total_ms = round((time.perf_counter_ns() - t0) / 1e6, 1)
+                        return r
+            r = a.result()  # both failed: report the first call's error
+            r.hedged, r.requests = True, 2
+            r.total_ms = round((time.perf_counter_ns() - t0) / 1e6, 1)
+            return r
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
 
     async def aclose(self) -> None:
         await self.client.aio.aclose()

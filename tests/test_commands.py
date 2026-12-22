@@ -124,3 +124,23 @@ def test_a5_destructive_button_needs_separate_confirm():
                                    ("click delete confirm", False), ("confirm delete", False)])
 def test_a5_confirm_is_its_own_utterance(s, yes):
     assert text.is_confirm(s) is yes
+
+
+# ---- optional fast-path mode (--fast-path), off by default ----
+
+def _c(name, enabled=True):
+    return {"name": name, "enabled": enabled, "rect": (0, 0, 10, 10)}
+
+
+def test_fast_path_only_for_a_simple_click_on_one_enabled_control():
+    from cua.pipeline import fast_path_target
+    ctrls = [_c("Save"), _c("Cancel"), _c("Submit"), _c("Red"), _c("Blue")]
+    assert fast_path_target("Click the Save button.", ctrls)["name"] == "Save"
+    assert fast_path_target("click the cancel button", ctrls)["name"] == "Cancel"
+    assert fast_path_target("click the red, no, the blue button", ctrls) is None      # correction
+    assert fast_path_target("Click the red know the blue button", ctrls) is None      # two names
+    assert fast_path_target("click save quickly", ctrls) is None                      # more than the name
+    assert fast_path_target("type save", ctrls) is None                               # not a click
+    assert fast_path_target("click save", [_c("Save"), _c("Save")]) is None           # not unique
+    assert fast_path_target("click save", [_c("Save", enabled=False)]) is None        # disabled
+    assert fast_path_target("click delete", [_c("Delete")]) is None                   # destructive
