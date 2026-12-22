@@ -1,0 +1,58 @@
+# Challenges and solutions
+
+Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
+
+## 1. "Warm" Gemini calls might not be reusing the connection
+
+- **Symptom:** The latency probe spaces calls 5 s apart and calls everything after
+  the first one "warm". If the HTTP client reconnects each time, every "warm" call
+  secretly pays TCP + TLS setup again and the cold/warm split means nothing.
+- **Cause:** google-genai 3.12.0 sends async requests through `httpx2.AsyncClient`
+  (`google/genai/_api_client.py`, class `AsyncHttpx2Client`, default backend
+  `'httpx2'`). httpx2's `Limits.keepalive_expiry` defaults to **5.0 s**
+  (`httpx2/_config.py:172`), the same as our call spacing.
+- **Fix:** Pass a longer expiry through the SDK's supported option, without patching
+  the package:
+  `HttpOptions(async_client_args={"limits": httpx2.Limits(max_connections=100,
+  max_keepalive_connections=20, keepalive_expiry=120)})`. The SDK filters
+  `async_client_args` against the `httpx2.AsyncClient` signature, and `limits` is a
+  valid parameter. Exposed as `--keepalive` (default 120; 0 = library default).
+- **Evidence:** A handler on the `httpcore2.connection` logger counts
+  `connect_tcp.started` events per call. It counts only and never prints log text,
+  so the API key (sent in the `x-goog-api-key` header) cannot leak.
+  - Library default, 1 cold + 4 warm calls at 5 s: **2 of 4** warm calls opened a new TCP connection.
+  - keepalive 120 s, same pattern: **0 of 4**.
+  - Main runs with 120 s: **0 of 15**, **0 of 17** and **0 of 18** warm calls reconnected.
+- **Lesson:** Connection reuse was real but small. Raw TCP connect to
+  `generativelanguage.googleapis.com` measured p50 10 ms (n=10), so setup cost is
+  minor next to server time (see 2).
+
+## 2. Gemini server time is high and erratic; 503 "high demand" errors
+
+- **Symptom:** Warm `total_ms` ranged from 723 to 13,663 ms for the same 599- or
+  336-token request. 10 of 60 warm calls failed with
+  `503 UNAVAILABLE: This model is currently experiencing high demand`.
+- **Cause:** Server-side load on `gemini-3.5-flash-lite`, not our client:
+  - network RTT p50 is 10 ms;
+  - no warm call reconnected;
+  - SDK retries are off by default (`retry_args(None)` means `stop_after_attempt(1)`),
+    so no long time hides a retry.
+  - Runs were at about 23:30–00:30 IST on 22–23 Dec, which is US daytime. Free-tier
+    requests may be served at lower priority than paid traffic under load
+    (**unverified**).
+- **Fix (so far):** None in code. The probe logs every 503 with its detail rather than
+  hiding it. Options for Milestone 2/3: benchmark during US night hours, check the
+  quota tier in AI Studio, and keep the "same model" rule. A bounded client-side
+  retry would hurt latency and must be reported if used.
+- **Evidence:** `logs/m1_gemini.jsonl`, runs `main_medium`, `main_low` and
+  `main_low_half`.
+
+## 3. Smaller images do not reduce Gemini input tokens at low media resolution
+
+- **Symptom:** Downscaling the screenshot from 1280x720 to 640x360 cut the JPEG from
+  31,815 to 11,116 bytes, but input tokens stayed at 336.
+- **Cause:** With `media_resolution=LOW`, the image token count is fixed by the
+  setting, not by pixel size.
+- **Fix:** Use `media_resolution` (medium 599 tokens, low 336 tokens) to control
+  model cost. Downscaling only saves upload bytes, which matter little at 10 ms RTT.
+- **Evidence:** runs `main_low` and `main_low_half` in `logs/m1_gemini.jsonl`.

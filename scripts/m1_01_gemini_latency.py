@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import datetime as dt
 import json
+import logging
 import math
 import os
 import statistics
@@ -19,6 +20,7 @@ import time
 from typing import Literal, Optional
 
 import cv2
+import httpx2
 import numpy as np
 from dotenv import load_dotenv
 from google import genai
@@ -52,12 +54,32 @@ class ModelAction(BaseModel):
     conf: float = Field(ge=0, le=1, description="self-reported, uncalibrated")
 
 
-def make_image() -> bytes:
+class ConnCounter(logging.Handler):
+    """Counts new TCP connections opened by httpcore2 (the transport under httpx2).
+
+    It only counts event names and never stores or prints log text, so nothing that
+    could contain the API key leaves this handler.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.count = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.getMessage().startswith("connect_tcp.started"):
+            self.count += 1
+
+
+def make_image(scale: float = 1.0) -> bytes:
+    """Draw at W x H, then optionally downscale. Hits are checked in normalised
+    coordinates, so the BUTTONS boxes stay valid at any scale."""
     img = np.full((H, W, 3), 255, np.uint8)
     for label, (x1, y1, x2, y2) in BUTTONS.items():
         cv2.rectangle(img, (x1, y1), (x2, y2), (225, 225, 225), -1)
         cv2.rectangle(img, (x1, y1), (x2, y2), (60, 60, 60), 2)
         cv2.putText(img, label, (x1 + 15, y1 + 45), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
+    if scale != 1.0:
+        img = cv2.resize(img, (round(W * scale), round(H * scale)), interpolation=cv2.INTER_AREA)
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
     assert ok, "JPEG encode failed"
     return buf.tobytes()
@@ -79,7 +101,7 @@ def is_hit(act: ModelAction, target: str) -> bool:
 
 async def one_call(aclient, cfg, img: bytes, target: str) -> dict:
     t0 = time.perf_counter_ns()
-    t_first, parts, usage = None, [], None
+    t_first, parts, usage, n_chunks = None, [], None, 0
     stream = await aclient.models.generate_content_stream(
         model=MODEL,
         contents=[types.Part.from_bytes(data=img, mime_type="image/jpeg"),
@@ -90,6 +112,7 @@ async def one_call(aclient, cfg, img: bytes, target: str) -> dict:
         if t_first is None:
             t_first = time.perf_counter_ns()
         if chunk.text:
+            n_chunks += 1
             parts.append(chunk.text)
         if chunk.usage_metadata:
             usage = chunk.usage_metadata
@@ -98,6 +121,7 @@ async def one_call(aclient, cfg, img: bytes, target: str) -> dict:
     row = {
         "ttft_ms": round((t_first - t0) / 1e6, 1) if t_first else None,
         "total_ms": round((t1 - t0) / 1e6, 1),
+        "text_chunks": n_chunks,
         "in_tok": getattr(usage, "prompt_token_count", None),
         "out_tok": getattr(usage, "candidates_token_count", None),
         "thought_tok": getattr(usage, "thoughts_token_count", None),
@@ -116,7 +140,17 @@ async def main(a: argparse.Namespace) -> None:
     if not key:
         raise SystemExit("GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.")
 
-    client = genai.Client(api_key=key, http_options=types.HttpOptions(api_version=a.api_version))
+    conns = ConnCounter()
+    conn_logger = logging.getLogger("httpcore2.connection")
+    conn_logger.setLevel(logging.DEBUG)
+    conn_logger.propagate = False  # keep transport logs out of the console entirely
+    conn_logger.addHandler(conns)
+
+    http_kwargs = {"api_version": a.api_version}
+    if a.keepalive > 0:  # 0 = leave the httpx2 default (5 s)
+        http_kwargs["async_client_args"] = {"limits": httpx2.Limits(
+            max_connections=100, max_keepalive_connections=20, keepalive_expiry=a.keepalive)}
+    client = genai.Client(api_key=key, http_options=types.HttpOptions(**http_kwargs))
     media = {"low": types.MediaResolution.MEDIA_RESOLUTION_LOW,
              "medium": types.MediaResolution.MEDIA_RESOLUTION_MEDIUM,
              "high": types.MediaResolution.MEDIA_RESOLUTION_HIGH}[a.media]
@@ -128,9 +162,11 @@ async def main(a: argparse.Namespace) -> None:
         media_resolution=media,
         max_output_tokens=256,
     )
-    img, rows = make_image(), []
-    print(f"model={MODEL} api_version={a.api_version} media={a.media} image={W}x{H} "
-          f"jpeg_bytes={len(img)} calls={a.n + 1} interval_s={a.interval}")
+    img, rows = make_image(a.scale), []
+    size = f"{round(W * a.scale)}x{round(H * a.scale)}"
+    print(f"model={MODEL} api_version={a.api_version} media={a.media} image={size} "
+          f"jpeg_bytes={len(img)} calls={a.n + 1} interval_s={a.interval} "
+          f"keepalive_s={a.keepalive or 'httpx2 default'}")
 
     os.makedirs("logs", exist_ok=True)
     try:
@@ -138,12 +174,15 @@ async def main(a: argparse.Namespace) -> None:
             for i in range(a.n + 1):  # call 0 = cold connection
                 target = TARGETS[i % len(TARGETS)]
                 r: dict
+                before = conns.count
                 try:
                     r = await one_call(client.aio, cfg, img, target)
                 except Exception as e:  # network, 4xx/5xx; logged, never hidden
                     msg = repr(e)
                     r = {"error": "HTTP_429" if "429" in msg else "CALL_FAILED", "detail": msg[:300]}
-                r.update(call=i, warm=i > 0, target=target, media=a.media,
+                r.update(call=i, warm=i > 0, target=target, media=a.media, image=size,
+                         keepalive_s=a.keepalive, interval_s=a.interval,
+                         new_tcp_conns=conns.count - before, run=a.run,
                          ts=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
                 rows.append(r)
                 f.write(json.dumps(r) + "\n")
@@ -167,6 +206,16 @@ async def main(a: argparse.Namespace) -> None:
     thought = [r["thought_tok"] for r in warm if r.get("thought_tok")]
     print(f"hit_rate={hits}/{len(warm)} errors={len(errors)} {sorted(set(errors)) or ''}")
     print(f"calls_with_thought_tokens={len(thought)}/{len(warm)}")
+    reconnects = sum(r["new_tcp_conns"] > 0 for r in warm)
+    one_piece = sum(r.get("text_chunks") == 1 for r in warm)
+    gaps = [r["total_ms"] - r["ttft_ms"] for r in warm if r.get("ttft_ms") is not None]
+    print(f"warm calls that opened a new TCP connection={reconnects}/{len(warm)}")
+    print(f"warm replies in one text chunk={one_piece}/{len(warm)}"
+          + (f" | total-ttft p50={statistics.median(gaps):.0f} ms max={max(gaps):.0f} ms" if gaps else ""))
+    for k in ("in_tok", "out_tok"):
+        v = [r[k] for r in warm if r.get(k) is not None]
+        if v:
+            print(f"{k}: p50={statistics.median(v):.0f} min={min(v)} max={max(v)}")
 
 
 if __name__ == "__main__":
@@ -175,4 +224,8 @@ if __name__ == "__main__":
     p.add_argument("--interval", type=float, default=5.0, help="seconds between calls")
     p.add_argument("--media", choices=["low", "medium", "high"], default="medium")
     p.add_argument("--api-version", default="v1beta")
+    p.add_argument("--keepalive", type=float, default=120.0,
+                   help="idle keep-alive expiry in seconds; 0 = httpx2 default (5 s)")
+    p.add_argument("--scale", type=float, default=1.0, help="downscale factor for the image")
+    p.add_argument("--run", default="", help="free-text label stored with each row")
     asyncio.run(main(p.parse_args()))
