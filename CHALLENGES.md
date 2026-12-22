@@ -56,3 +56,30 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
 - **Fix:** Use `media_resolution` (medium 599 tokens, low 336 tokens) to control
   model cost. Downscaling only saves upload bytes, which matter little at 10 ms RTT.
 - **Evidence:** runs `main_low` and `main_low_half` in `logs/m1_gemini.jsonl`.
+
+## 4. A screenshot captured the API key from an open editor tab
+
+- **Symptom:** The M1 capture test saved a full-screen PNG. `.env` was open in VS Code,
+  so the key was readable in the image.
+- **Cause:** The agent's eyes are the whole screen. Anything visible, including secrets,
+  ends up in captures, and in Milestone 2 those captures are sent to Gemini.
+- **Fix:** Deleted both PNGs (they were git-ignored and never committed) and rotated the
+  key. For Milestone 2:
+  - keep secret files closed while the agent runs, and say so in the README;
+  - consider capturing only the target window (windows-capture supports `window_hwnd`)
+    instead of the whole desktop, which also reduces what the model sees;
+  - never save captures by default.
+- **Evidence:** found by visually checking `captures/m1_frame_moving.png` during M1-c.
+
+## 5. Copying each frame out of native memory costs about 10 ms
+
+- **Symptom:** With windows-capture, `frame.frame_buffer` is a zero-copy view of native
+  memory and must be copied inside the callback. The copy of a 1920x1080 BGR frame
+  measured p50 10.35 ms (static) and 10.42 ms (moving).
+- **Cause:** About 6 MB per copy. At 30 fps that keeps roughly a third of one core busy
+  on the capture thread, even when no inference is running.
+- **Fix (planned for M2, not yet measured):** In the callback, write straight into a
+  smaller array (for example `cv2.resize` from the view to 1280x720, or a cheap
+  thumbnail for change detection) so the copy and the downscale are one step; or skip
+  frames when nothing reads the slot.
+- **Evidence:** `logs/m1_capture.jsonl`.
