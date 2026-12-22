@@ -19,3 +19,10 @@ Thumbs.db
 # Private research notes (name other applicants); kept out of the public repo
 docs/
 *.egg-info/
+
+# The user's first three recordings say other phrases than their names: kept out of the repo
+bench/audio/m1_01_click_save.wav
+bench/audio/m1_02_type_hello.wav
+bench/audio/m1_03_scroll_down.wav
+# Trimmed copies are rebuilt from bench/audio/m3/marks.csv by bench/mark_speech_end.py
+bench/audio/m3_trimmed/

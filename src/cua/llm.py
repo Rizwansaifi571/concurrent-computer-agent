@@ -48,11 +48,17 @@ class PlanResult:
     usage: dict = field(default_factory=dict)
     requests: int = 1       # API requests this result cost (2 when a hedge was sent)
     hedged: bool = False
+    t_done_ns: Optional[int] = None  # when the answer (or error) was complete
 
 
 class Planner:
     def __init__(self, settings: Settings, api_key: str, log: EventLog):
         self.s, self.log = settings, log
+        # Every HTTP request actually sent, 503 retries and hedge duplicates included (request caps)
+        self.sent = 0
+        self.sent_ns: list[int] = []
+        self.n503 = 0
+        self.tok_in = self.tok_out = 0  # tokens reported by completed calls (cancelled calls report none)
         self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(
             api_version=settings.api_version,
             async_client_args={"limits": httpx2.Limits(max_connections=100, max_keepalive_connections=20,
@@ -66,6 +72,8 @@ class Planner:
     async def _once(self, jpeg: bytes, instruction: str, res: PlanResult, t0: int,
                     first: Optional[asyncio.Event] = None) -> None:
         parts, usage = [], None
+        self.sent += 1
+        self.sent_ns.append(time.perf_counter_ns())
         stream = await self.client.aio.models.generate_content_stream(
             model=self.s.model,
             contents=[types.Part.from_bytes(data=jpeg, mime_type="image/jpeg"), f"USER: {instruction}"],
@@ -80,6 +88,8 @@ class Planner:
             if chunk.usage_metadata:
                 usage = chunk.usage_metadata
         if usage is not None:
+            self.tok_in += usage.prompt_token_count or 0
+            self.tok_out += (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
             res.usage = {"in_tok": usage.prompt_token_count, "out_tok": usage.candidates_token_count,
                          "thought_tok": usage.thoughts_token_count,
                          "served_tier": str(usage.service_tier) if usage.service_tier else None}
@@ -101,6 +111,7 @@ class Planner:
                         await self._once(jpeg, instruction, res, t0, first)
                         break
                     except errors.APIError as e:
+                        self.n503 += e.code == 503
                         if e.code == 503 and attempt < self.s.retries_on_503:
                             self.log.emit("llm_retry", code=503, attempt=res.attempts, **trace)
                             continue
@@ -110,7 +121,8 @@ class Planner:
             res.error, res.detail = "TIMEOUT", f"no complete answer within {self.s.call_timeout_s} s"
         except (httpx2.TransportError, OSError) as e:
             res.error, res.detail = "NETWORK", repr(e)[:300]
-        res.total_ms = round((time.perf_counter_ns() - t0) / 1e6, 1)
+        res.t_done_ns = time.perf_counter_ns()
+        res.total_ms = round((res.t_done_ns - t0) / 1e6, 1)
         return res
 
     async def plan_hedged(self, jpeg: bytes, instruction: str, trace: dict, after_ms: int) -> PlanResult:

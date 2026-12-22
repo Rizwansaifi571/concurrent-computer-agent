@@ -17,11 +17,16 @@ the speech-to-text decide you have finished.
 import argparse
 import os
 import re
+import sys
+from pathlib import Path
 import time
 import wave
 
 import numpy as np
 import sounddevice as sd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
+from cases import load_cases  # noqa: E402
 
 SR = 16000
 OUT_DIR = os.path.join("bench", "audio")
@@ -32,24 +37,6 @@ M1_COMMANDS = [
     ("m1_04_red_no_blue", "click the red, no, the blue button"),
     ("m1_05_submit_stop", "click submit, actually stop"),
 ]
-
-
-def read_cases(path: str) -> list[dict]:
-    """The id and say fields of bench/cases.yaml (a small reader, so no YAML dependency)."""
-    cases, cur = [], None
-    for line in open(path, encoding="utf-8"):
-        m = re.match(r"^- id:\s*(\S+)", line)
-        if m:
-            cur = {"id": m.group(1)}
-            cases.append(cur)
-            continue
-        m = re.match(r'^\s+say:\s*"(.*)"\s*$', line)
-        if m and cur is not None:
-            cur["say"] = m.group(1)
-    missing = [c["id"] for c in cases if "say" not in c]
-    if missing:
-        raise SystemExit(f"cases without a say line: {missing}")
-    return cases
 
 
 def words(s: str) -> list[str]:
@@ -70,7 +57,7 @@ class Heard:
 
 
 def guided_cases(a: argparse.Namespace, device) -> None:
-    cases = read_cases(a.cases)
+    cases = load_cases(Path(a.cases))
     redo = set(filter(None, a.redo.split(",")))
     unknown = redo - {c["id"] for c in cases}
     if unknown:

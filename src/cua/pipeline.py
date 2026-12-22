@@ -96,7 +96,7 @@ async def plan_final(ctx, win, shot: Shot, instruction: str, tr: dict, kind: str
             nx = min(999, max(0, int(((l + r_) // 2 - shot.ox) * 1000 / shot.w)))
             ny = min(999, max(0, int(((t + b) // 2 - shot.oy) * 1000 / shot.h)))
             res = PlanResult(ModelAction(action="click", x=nx, y=ny, target=c["name"], conf=1.0),
-                             attempts=0, total_ms=ms(t0, now_ns()) or 0.0, requests=0, detail="fast path, no model")
+                             attempts=0, total_ms=ms(t0, now_ns()) or 0.0, requests=0, detail="fast path, no model", t_done_ns=now_ns())
             ctx.log.emit("fast_path", target=c["name"], total_ms=res.total_ms, **tr)
             return res
     return await infer(ctx, shot, instruction, tr, kind)
@@ -127,7 +127,8 @@ async def act(ctx, win, shot: Shot, res: PlanResult, utt_id: int, rev: int, inst
     s, log = ctx.s, ctx.log
     r.update(C_ms=shot.c_ms, G_ms=res.total_ms, G_ttft_ms=res.ttft_ms, llm_tries=res.attempts,
              action=res.action.model_dump(exclude_none=True) if res.action else None, usage=res.usage,
-             t_plan_ns=now_ns())
+             t_plan_ns=now_ns(), t_model_done_ns=res.t_done_ns)
+    r.setdefault("t_model_done_first_ns", res.t_done_ns)
     if res.error or res.action is None:
         r.update(status="FAILED", code=res.error or "NO_ACTION", detail=res.detail[:200])
         return DONE
@@ -167,6 +168,7 @@ async def act(ctx, win, shot: Shot, res: PlanResult, utt_id: int, rev: int, inst
         env.payload = env.payload.model_copy(update={"text": text.typed_payload(instruction)})
     before = ctx.capture.latest()
     t_v1 = now_ns()
+    r.setdefault("t_exec_start_ns", t_v1)
     on_exec()
     ctx.executing = True  # from here nothing may cancel this command: input may already be on its way
     try:

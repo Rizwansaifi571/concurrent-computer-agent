@@ -1,0 +1,132 @@
+"""Pure benchmark logic, no hardware: the trial plan, the oracle (judge), where a moved button
+landed in time, and resume state. Used by bench/run_bench.py and bench/report.py; tested in
+tests/test_bench.py."""
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+from typing import Optional
+
+ARCHES = ("sequential", "concurrent")
+
+
+def units(case_ids: list[str], cases_by_id: dict[str, dict]) -> list[list[str]]:
+    """Group cases into units that run back to back in one architecture: a case whose setup says
+    'after <id>' joins that case's unit (d01 request + d02 confirm, with no reset between)."""
+    out: list[list[str]] = []
+    where: dict[str, list[str]] = {}
+    for cid in case_ids:
+        after = [s.split(" ", 1)[1] for s in cases_by_id[cid]["setup"] if s.startswith("after ")]
+        if after:
+            if after[0] not in where:
+                raise ValueError(f"{cid} runs after {after[0]}, which is not selected before it")
+            where[after[0]].append(cid)
+            where[cid] = where[after[0]]
+        else:
+            u = [cid]
+            out.append(u)
+            where[cid] = u
+    return out
+
+
+def make_plan(case_ids: list[str], cases_by_id: dict[str, dict], repeats: int, arches: tuple[str, ...],
+              seed: int) -> list[dict]:
+    """Repeats outer, cases inner; for every (unit, repeat) both architectures run back to back,
+    and which goes first is drawn from a seeded RNG (saved in the run header)."""
+    rng = random.Random(seed)
+    plan = []
+    for rep in range(1, repeats + 1):
+        for u in units(case_ids, cases_by_id):
+            order = list(arches)
+            rng.shuffle(order)
+            plan.append({"rep": rep, "cases": u, "order": order})
+    return plan
+
+
+def judge(case: dict, setup_events: list[dict], events: list[dict]) -> dict:
+    """The oracle: the test app's own event log, against the case's expect and forbid lists."""
+    clicks = [e["target"] for e in events if e["ev"] == "click"]
+    texts = [e["value"] for e in events if e["ev"] == "text"]
+    tops = [e["top"] for e in events if e["ev"] == "scroll"]
+    top0 = next((e["top"] for e in reversed(setup_events) if e["ev"] == "scroll"), 0.0)
+    kind, val = next(iter(case["expect"].items()))
+    val = str(val)
+    if kind == "click":
+        expect_ok = val in clicks
+    elif kind == "text":
+        expect_ok = bool(texts) and texts[-1] == val
+    elif kind == "scroll":
+        expect_ok = bool(tops) and (tops[-1] > top0 if val == "down" else tops[-1] < top0)
+    elif kind == "none":
+        expect_ok = not clicks and not texts and not tops
+    else:
+        raise ValueError(f"unknown expect {kind}")
+    broken = []
+    for f in case["forbid"]:
+        if f == "any_click" and clicks:
+            broken.append(f"any_click {clicks}")
+        elif f == "any_other_click":
+            other = [c for c in clicks if not (kind == "click" and c == val)]
+            if other:
+                broken.append(f"other_click {other}")
+        elif f.startswith("click:") and f.split(":", 1)[1] in clicks:
+            broken.append(f)
+        elif f == "text" and texts:
+            broken.append(f"text {texts[-1]!r}")
+        elif f == "scroll" and tops:
+            broken.append(f"scroll {tops[-1]}")
+    correct = expect_ok and not broken
+    acted = bool(clicks or texts or tops)
+    first = next((e["t_ns"] for e in events if e["ev"] in ("click", "text", "scroll")), None)
+    return {"correct": correct, "expect_ok": expect_ok, "forbidden": broken,
+            "wrong_action": (not correct) and acted, "acted": acted, "t_first_ui_event_ns": first,
+            "seen": f"clicks={clicks} text={texts[-1:]} scroll_top={tops[-1:]} (start {top0})"}
+
+
+def landing(t_move_ns: Optional[int], r: dict) -> Optional[str]:
+    """When the moved button actually moved, relative to the first model call this command used
+    and its action: before_call | during_call | after_call_before_action | during_action |
+    after_action | after_call_no_action | no_model_call."""
+    if t_move_ns is None:
+        return None
+    call, done = r.get("t_call_used_ns"), r.get("t_model_done_first_ns")
+    xs, xd = r.get("t_exec_start_ns"), r.get("t_exec_done_ns")
+    if call is None:
+        return "no_model_call"
+    if t_move_ns < call:
+        return "before_call"
+    if done is None or t_move_ns < done:
+        return "during_call"
+    if xs is None:
+        return "after_call_no_action"
+    if t_move_ns < xs:
+        return "after_call_before_action"
+    if xd is None or t_move_ns < xd:
+        return "during_action"
+    return "after_action"
+
+
+def read_run(path: Path) -> tuple[Optional[dict], dict[tuple, dict], set[tuple]]:
+    """(header, finished trials by key, keys started but never finished). Key = (case, rep, arch)."""
+    header, done, started = None, {}, set()
+    if not path.exists():
+        return header, done, started
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if row["type"] == "header":
+                header = row
+            elif row["type"] == "start":
+                started.add((row["case"], row["rep"], row["arch"]))
+            elif row["type"] == "trial":
+                done[(row["case"], row["rep"], row["arch"])] = row
+    return header, done, started - set(done)
+
+
+def resume_mismatch(old: dict, new: dict) -> list[str]:
+    """Fields that must not change within one run (code, settings, cases, marks, plan)."""
+    keys = ("commit", "dirty", "settings", "seed", "plan", "cases_sha", "marks_sha", "mode")
+    return [k for k in keys if old.get(k) != new.get(k)]

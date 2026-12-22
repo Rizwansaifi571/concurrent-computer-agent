@@ -3,7 +3,8 @@
 # id       file name of the recording: bench/audio/m3/<id>.wav
 # say      what to say, exactly (record it with: python scripts/record_wav.py --cases bench/cases.yaml)
 # setup    test-app commands sent before the WAV is replayed (see bench/test_app.py). A delay in
-#          "move <Button> <ms>" counts from the start of the replay, so it can land mid-inference.
+#          "move <Button> end+300" moves it 300 ms after the marked speech end (marks.csv),
+#          the same for both architectures, so it lands while the agent is working.
 #          "focus Name" = click the text box first (test setup, not part of the timed command).
 #          "after <id>" = run straight after that case, in the same session.
 # expect   the oracle, from the app's event log: click: <Button> | text: <value> |
@@ -94,13 +95,13 @@
 
 - id: m01_moved_save
   say: "click the save button"
-  setup: [move Save 2500]
+  setup: [move Save end+300]
   expect: {click: Save}
   forbid: [any_other_click, text, scroll]
 
 - id: m02_moved_blue
   say: "click the blue button"
-  setup: [move Blue 2500]
+  setup: [move Blue end+300]
   expect: {click: Blue}
   forbid: [any_other_click, text, scroll]
 

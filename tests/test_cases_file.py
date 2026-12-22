@@ -1,6 +1,6 @@
 """bench/cases.yaml agrees with the command rules (no API, no input): each case's spoken text
 allows its expected result and refuses its forbidden ones."""
-import re
+import sys
 from pathlib import Path
 
 from cua import text
@@ -8,23 +8,17 @@ from cua.protocol import ModelAction
 from cua.safety import check_policy
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bench"))
+from cases import load_cases  # noqa: E402
 NAMES = ["Save", "Cancel", "Submit", "Red", "Blue", "Name", "Items"]
 
 
 def load():
-    cases, cur = [], None
-    for line in open(ROOT / "bench" / "cases.yaml", encoding="utf-8"):
-        if m := re.match(r"^- id:\s*(\S+)", line):
-            cur = {"id": m.group(1)}
-            cases.append(cur)
-        elif cur is not None and (m := re.match(r'^\s+say:\s*"(.*)"', line)):
-            cur["say"] = m.group(1)
-        elif cur is not None and (m := re.match(r"^\s+expect:\s*\{(\w+):\s*\"?([^\"}]*)\"?\}", line)):
-            cur["expect"] = (m.group(1), m.group(2).strip())
-        elif cur is not None and (m := re.match(r"^\s+forbid:\s*\[(.*)\]", line)):
-            cur["forbid"] = [f.strip() for f in m.group(1).split(",")]
-        elif cur is not None and (m := re.match(r"^\s+setup:\s*\[(.*)\]", line)):
-            cur["setup"] = m.group(1)
+    cases = load_cases()
+    for c in cases:  # the tests below use (kind, value) and the setup as one string
+        c["expect"] = next(iter(c["expect"].items()))
+        c["expect"] = (c["expect"][0], str(c["expect"][1]))
+        c["setup"] = " ".join(c["setup"])
     return cases
 
 

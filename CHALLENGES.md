@@ -289,3 +289,35 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   sent, the first request won both times (no gain, 2 extra requests) in a fast session.
   Fast path: "click the Save button" 378 ms (sequential) and 349 ms (concurrent) from the
   estimated end of speech to the click; the red/blue correction correctly used the model.
+
+## 21. The cap did not count 503 retries
+- **Symptom:** `Agent.requests` went up once per model call, but a call that hit a 503 and
+  retried sent two HTTP requests. A hedged call counted its duplicate, a retried one did not.
+- **Cause:** the counter sat in `pipeline.infer`, one level above the retry loop in `llm.Planner.plan`.
+- **Fix:** `Planner.sent` counts every HTTP request at the moment it is sent (`_once`), with
+  timestamps for pacing; `bench/ledger.py` keeps the milestone total across scripts, and every
+  script checks "ledger + worst case of the next step <= cap" before the step.
+- **Evidence:** smoke runs logged 6 + 3 requests in `bench/results/requests_m3.jsonl`, equal to
+  the warm-ups plus the `llm_done` events in `logs/bench.jsonl`.
+
+## 22. The first six Milestone 3 recordings say other phrases
+- **Symptom:** in the first benchmark smoke test (`bench/results/smoke-a1.jsonl`) all 4 trials
+  ended in MODEL_NOOP. The agent heard "Open youtube" and "Can you open Linkedin?" for
+  "click the cancel button" and "click blue".
+- **Cause:** not the code. An offline transcription of `bench/audio/m3/c01`-`c06` gives "Hello.",
+  "Open the browser and | Open Youtube.", "I want you to open file explorer", "Can you open
+  Linkedin?", "Open 'Kereminati' video on youtube." and nothing (c06 starts at 4.9 s of a 5 s take).
+- **Fix:** none in code. The model refusing to act was the correct, safe behaviour. All 25
+  recordings are needed with the phrases in `bench/cases.yaml`. The six files were not changed.
+- **Evidence:** smoke-a1 trial rows (transcript, action noop), and the offline transcripts above.
+
+## 23. A split utterance leaked into the next concurrent trial
+- **Symptom:** the c02 smoke trial sent 2 requests in the concurrent run: one for "Open the browser
+  and" and one for "Open youtube". The trial closed after the first result.
+- **Cause:** `run_concurrent` returns at the first command result, while a second command from the
+  same recording can still be running, so its action could land in the next trial's window.
+- **Fix:** `run_bench.py` waits (up to 10 s) for the trial's commands still in flight, judges their
+  UI events in this trial, and stores them as `extra_results` with `split_utterance: true`.
+  Sequential runs record the unused transcript events in `leftover_events`.
+- **Evidence:** `bench/results/smoke-a1-split.jsonl`: one trial, `extra_results` holds the
+  "Open youtube" command, `split_utterance: true`.
