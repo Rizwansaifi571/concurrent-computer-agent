@@ -9,6 +9,7 @@ opencv-python
 pydantic>=2
 python-dotenv
 psutil
+sounddevice  # mic recording (also a moonshine-voice dependency)
 # Tests
 pytest
 # Fallbacks (install only if the primary fails): dxcam, faster-whisper

@@ -63,8 +63,8 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   so the key was readable in the image.
 - **Cause:** The agent's eyes are the whole screen. Anything visible, including secrets,
   ends up in captures, and in Milestone 2 those captures are sent to Gemini.
-- **Fix:** Deleted both PNGs (they were git-ignored and never committed) and rotated the
-  key. For Milestone 2:
+- **Fix:** Deleted both PNGs (they were git-ignored and never committed). The key must
+  be rotated in AI Studio, because the image was viewed during review (status: pending). For Milestone 2:
   - keep secret files closed while the agent runs, and say so in the README;
   - consider capturing only the target window (windows-capture supports `window_hwnd`)
     instead of the whole desktop, which also reduces what the model sees;
@@ -83,3 +83,27 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   thumbnail for change detection) so the copy and the downscale are one step; or skip
   frames when nothing reads the slot.
 - **Evidence:** `logs/m1_capture.jsonl`.
+
+## 6. Moonshine word timestamps did not line up with line times
+
+- **Symptom:** With `word_timestamps=true` on the bundled `two_cities.wav` (48 kHz), the
+  last word of line 1 ended at 0.99 s although the line's audio ran to 4.93 s. Other lines
+  were off by varying amounts, so it is not a fixed offset.
+- **Cause:** Not found. A sample-rate mismatch (48 kHz input, 16 kHz model) is a guess
+  and is **unverified**.
+- **Fix:** F is not computed from word timestamps. Speech end is estimated from an energy
+  threshold (single-utterance WAVs) and from the VAD line end, both labelled estimates.
+  The benchmark will use hand-marked last-word times.
+- **Evidence:** `logs/m1_asr.jsonl` (the run with `word_timestamps` in its options).
+
+## 7. A Moonshine decode pass blocks the thread that feeds audio
+
+- **Symptom:** Feeding the WAV in 50 ms chunks on a fixed schedule, some chunks were late
+  by up to 172–380 ms.
+- **Cause:** `Stream.add_audio()` runs the decode pass and fires listener events on the
+  calling thread. The library also stretches the gap between passes to at least the
+  duration of the last pass, so on long lines partials arrived about every 0.5 s even
+  with `update_interval=0.2`.
+- **Fix (M2):** Run ASR on its own thread and hand events to asyncio with
+  `loop.call_soon_threadsafe`, so a slow pass never stalls capture or inference.
+- **Evidence:** `feed_max_lag_ms` in `logs/m1_asr.jsonl`.
