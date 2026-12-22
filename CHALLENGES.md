@@ -24,20 +24,25 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   - keepalive 120 s, same pattern: **0 of 4**.
   - Main runs with 120 s: **0 of 15**, **0 of 17** and **0 of 18** warm calls reconnected.
 - **Lesson:** Connection reuse was real but small. Raw TCP connect to
-  `generativelanguage.googleapis.com` measured p50 10 ms (n=10), so setup cost is
-  minor next to server time (see 2).
+  `generativelanguage.googleapis.com` measured p50 10 ms (n=10). That only reaches Google's
+  nearest edge server, so it shows the local network leg is short; it does not show how the
+  remaining time splits between Google's internal network, queueing and the model (see 2).
 
 ## 2. Gemini server time is high and erratic; 503 "high demand" errors
 
 - **Symptom:** Warm `total_ms` ranged from 723 to 13,663 ms for the same 599- or
-  336-token request. 10 of 60 warm calls failed with
+  336-token request. 10 of 60 warm calls (17%) failed with
   `503 UNAVAILABLE: This model is currently experiencing high demand`.
-- **Cause:** Server-side load on `gemini-3.5-flash-lite`, not our client:
-  - network RTT p50 is 10 ms;
+  Latency percentiles in this repo are computed over successful calls only, and the
+  failure rate is always reported next to them.
+- **Cause:** Time spent beyond the network edge, not in our client. The 503 text points to
+  load on `gemini-3.5-flash-lite`:
+  - TCP connect to the nearest Google edge is p50 10 ms;
   - no warm call reconnected;
   - SDK retries are off by default (`retry_args(None)` means `stop_after_attempt(1)`),
     so no long time hides a retry.
-  - Runs were at about 23:30–00:30 IST on 22–23 Dec, which is US daytime. Free-tier
+  - Runs were at 23:17–23:28 IST on 22 Dec (17:47–17:58 UTC, 09:47–09:58 US Pacific),
+    US working hours, from the timestamps in `logs/m1_gemini.jsonl`. Free-tier
     requests may be served at lower priority than paid traffic under load
     (**unverified**).
 - **Fix (so far):** None in code. The probe logs every 503 with its detail rather than
@@ -64,7 +69,8 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
 - **Cause:** The agent's eyes are the whole screen. Anything visible, including secrets,
   ends up in captures, and in Milestone 2 those captures are sent to Gemini.
 - **Fix:** Deleted both PNGs (they were git-ignored and never committed). The key must
-  be rotated in AI Studio, because the image was viewed during review (status: pending). For Milestone 2:
+  be rotated in AI Studio, because the image was viewed during review. Rotated on 23 Dec;
+  the old Windows environment variable was removed and `.env` is now the only source. For Milestone 2:
   - keep secret files closed while the agent runs, and say so in the README;
   - consider capturing only the target window (windows-capture supports `window_hwnd`)
     instead of the whole desktop, which also reduces what the model sees;

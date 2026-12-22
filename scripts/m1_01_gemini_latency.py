@@ -135,6 +135,9 @@ async def one_call(aclient, cfg, img: bytes, target: str) -> dict:
 
 
 async def main(a: argparse.Namespace) -> None:
+    for _k in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        if os.environ.get(_k):
+            print(f"WARN: {_k} is set in the environment and overrides .env")
     load_dotenv()
     key = os.getenv("GEMINI_API_KEY")
     if not key:

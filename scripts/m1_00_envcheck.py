@@ -31,6 +31,9 @@ for pkg in ["google-genai", "moonshine-voice", "windows-capture", "uiautomation"
 print("primary", primary_size(), "virtual", virtual_rect())
 print("cpu", psutil.cpu_count(), "ram_gb", round(psutil.virtual_memory().total / 2**30, 1))
 
+for _k in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    if os.environ.get(_k):
+        print(f"WARN: {_k} is set in the environment and overrides .env")
 load_dotenv()
 print("GEMINI_API_KEY present:", bool(os.getenv("GEMINI_API_KEY")))  # never print the key
 if os.getenv("GOOGLE_API_KEY"):
