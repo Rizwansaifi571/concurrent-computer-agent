@@ -28,7 +28,10 @@ class Settings:
     verify_timeout_s: float = 0.7
     # Speech
     asr_arch: str = "small"
-    asr_update_interval: float = 0.2
+    # Frozen in Part B (bench/asr_sweep.py, logs/asr_sweep.jsonl) for BOTH architectures:
+    # decode cadence ~554 ms -> ~103 ms, F p50 595 -> 426 ms, same accuracy (estimates, n=8 WAVs).
+    asr_update_interval: float = 0.1
+    asr_options: tuple = (("transcription_interval", "0.1"), ("vad_window_duration", "0.25"))
     # Test window restriction
     window_title_prefix: str = "SCOGO-TEST"
     jpeg_quality: int = 80

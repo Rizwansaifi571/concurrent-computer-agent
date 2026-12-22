@@ -39,7 +39,8 @@ class Agent:
         self.capture = FrameSource()
         self.executor = Executor(self.estop)
         self.planner = Planner(settings, load_api_key(), log)
-        self.listener = SpeechListener(self._on_event, settings.asr_arch, settings.asr_update_interval)
+        self.listener = SpeechListener(self._on_event, settings.asr_arch, settings.asr_update_interval,
+                                       dict(settings.asr_options))
         self._q: Optional[asyncio.Queue] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.requests = 0

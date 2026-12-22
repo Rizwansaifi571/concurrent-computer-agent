@@ -60,9 +60,10 @@ class _Bridge(TranscriptEventListener):
 
 class SpeechListener:
     def __init__(self, on_event: Callable[[TranscriptEvent], None], arch: str = "small",
-                 update_interval: float = 0.2):
+                 update_interval: float = 0.2, options: Optional[dict] = None):
         model_path, model_arch = get_model_for_language("en", ARCHES[arch])
-        self._tr = Transcriber(model_path=model_path, model_arch=model_arch, update_interval=update_interval)
+        self._tr = Transcriber(model_path=model_path, model_arch=model_arch, update_interval=update_interval,
+                               options=options or None)
         self._update_interval = update_interval
         self.on_event = on_event
         self._thread: Optional[threading.Thread] = None

@@ -192,3 +192,21 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   executor right before any input.
 - **Evidence:** reproduction script: before the fix `unobstructed: True` for the minimized
   window, after it `False` with `WINDOW_MINIMIZED`; new test `test_window_must_be_visible`.
+
+## 14. Partials every ~550 ms although update_interval was 0.2 s
+
+- **Symptom:** Partial transcripts arrived about every 550-600 ms, which delayed both the
+  final transcript (F) and the moment a partial first held action + target (S).
+- **Cause:** The Python `update_interval` only decides when we *ask* for a pass. The
+  Moonshine C++ engine has its own `transcription_interval` option (found in the DLL's
+  strings; the DLL rejects unknown option names, so acceptance proves it exists). Its
+  default behaves like ~0.5 s and overrides our faster requests.
+- **Fix:** Freeze `transcription_interval=0.1`, `update_interval=0.1` and
+  `vad_window_duration=0.25` in `Settings` for both architectures. Keyterms showed no gain
+  and stay off. `vad_window_duration=0.15` gave lower F (p50 298 ms) but was not chosen:
+  the test WAVs only contain pauses of 50-220 ms, so they cannot show whether a human pause
+  before "no" would split the utterance and let "click the red" run on its own.
+- **Evidence:** `bench/asr_sweep.py`, `logs/asr_sweep.jsonl` (8 WAVs: 5 synthetic, 3 voice;
+  F and S are estimates from an energy-based end of speech). Pass gap 554 -> 103 ms,
+  F p50 595 -> 426 ms, S p50 +412 -> +96 ms, accuracy 7/8 in every setting, CPU
+  0.33 -> 0.68 cores.
