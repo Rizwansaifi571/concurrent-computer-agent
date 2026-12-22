@@ -1,0 +1,6 @@
+Metadata-Version: 2.4
+Name: cua
+Version: 0.1.0
+Summary: Voice-driven computer-use agent for Windows (Scogo AI challenge)
+License: MIT
+Requires-Python: >=3.12

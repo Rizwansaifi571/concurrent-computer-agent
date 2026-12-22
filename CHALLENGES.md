@@ -139,3 +139,18 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   this laptop may install such hooks. **Unverified.**
 - **Fix:** None yet. X is reported with its spread, not just the median.
 - **Evidence:** `logs/m1_click.jsonl`.
+
+## 10. Tk widgets are almost invisible to UI Automation
+
+- **Symptom:** In the extended test app, UIA found no `EditControl` and no `ListControl`,
+  so the test setup could not locate the text box.
+- **Cause:** Tk draws its own widgets. In the UIA tree the Entry and Listbox are unnamed
+  `PaneControl`s of class `TkChild`, and the buttons are `ButtonControl`s with an empty
+  `Name` (seen with `uiautomation.WalkControl` on the test window).
+- **Fix:** Safety does not depend on names: the executor checks that the control under the
+  point belongs to the test window's process id and top-level window handle. For test setup
+  the test app reports its own text-box centre in its `ready` event. Name-based UIA
+  verification ("the control is called Save") is not possible with Tk; the benchmark judges
+  results from the app's own event log instead.
+- **Evidence:** UIA tree dump of the test window; the pre-check at the reported entry centre
+  returned `PaneControl` with the app's pid and handle.
