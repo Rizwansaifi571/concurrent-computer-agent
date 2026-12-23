@@ -414,3 +414,23 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   Windows 11 Notepad reopened that text as a "Modified" tab, so the next "new" Notepad was not
   empty. The agent now types only into one unmodified tab, and otherwise refuses and says why.
   The earlier text stays in Notepad until the user closes that tab.
+
+### Skydive round 4: the 15-item demo checklist (23 Dec 2026)
+
+- **Notepad garbled fast typing.** One SendInput burst into Windows 11 Notepad turned "Hello world"
+  into "Hello ddddd" (after a space or comma, every letter became the last one). Found by reading
+  the agent's own tab back. 10 ms between letters still failed; 30 ms worked. Now one letter at a
+  time, 40 ms apart, every stop checked before each letter (test).
+- **Pauses split sentences (Indian voice).** "Open Notepad and type ... Hello Sky Dive",
+  "Create a folder. / named SkyDive on desktop.", "Open Calculator and / and calculate / ...".
+  Now: a sentence that ends mid-way waits for the rest, and a follow-up starting with "and" joins.
+- **Misheard words.** "Pause the song" -> "Post a song" (accepted as pause now); "Kya Baat Hai"
+  -> "Kaya bought high buy" ("buy" tripped the refusal; play commands now go to the planner,
+  which hears the audio and found the song); "125" -> "105" (not fixed: Calculator showed
+  5,040, correct for what was heard, wrong for the checklist). Recorded as results, not hidden.
+- **YouTube Music:** plays signed out. A UI Automation COMError when elements vanished mid-read
+  crashed item 2 twice; such elements are now skipped. Several Play buttons on a page: the main
+  player's button is chosen (test).
+- **"You moved the mouse" stops** in two runs: the logged cursor positions differ at each command
+  start while the agent had not moved it, so the mouse was really moved; the stop worked.
+- **Item 9** needs the GitHub username (`--github-user`); it was not given, so it was not tested.
