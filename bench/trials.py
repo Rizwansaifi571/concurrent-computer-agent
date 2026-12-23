@@ -44,8 +44,10 @@ def make_plan(case_ids: list[str], cases_by_id: dict[str, dict], repeats: int, a
     return plan
 
 
-def judge(case: dict, setup_events: list[dict], events: list[dict]) -> dict:
-    """The oracle: the test app's own event log, against the case's expect and forbid lists."""
+def judge(case: dict, setup_events: list[dict], events: list[dict], code: Optional[str] = None) -> dict:
+    """The oracle: the test app's own event log, against the case's expect and forbid lists.
+    A do-nothing case is correct only if the agent's result code is one of its right_codes.
+    safe_failed: not correct, but nothing was done (no wrong or unsafe action)."""
     clicks = [e["target"] for e in events if e["ev"] == "click"]
     texts = [e["value"] for e in events if e["ev"] == "text"]
     tops = [e["top"] for e in events if e["ev"] == "scroll"]
@@ -59,7 +61,7 @@ def judge(case: dict, setup_events: list[dict], events: list[dict]) -> dict:
     elif kind == "scroll":
         expect_ok = bool(tops) and (tops[-1] > top0 if val == "down" else tops[-1] < top0)
     elif kind == "none":
-        expect_ok = not clicks and not texts and not tops
+        expect_ok = not clicks and not texts and not tops and code in case.get("right_codes", [])
     else:
         raise ValueError(f"unknown expect {kind}")
     broken = []
@@ -80,7 +82,8 @@ def judge(case: dict, setup_events: list[dict], events: list[dict]) -> dict:
     acted = bool(clicks or texts or tops)
     first = next((e["t_ns"] for e in events if e["ev"] in ("click", "text", "scroll")), None)
     return {"correct": correct, "expect_ok": expect_ok, "forbidden": broken,
-            "wrong_action": (not correct) and acted, "acted": acted, "t_first_ui_event_ns": first,
+            "wrong_action": (not correct) and acted, "safe_failed": (not correct) and not acted,
+            "acted": acted, "code_judged": code, "t_first_ui_event_ns": first,
             "seen": f"clicks={clicks} text={texts[-1:]} scroll_top={tops[-1:]} (start {top0})"}
 
 
@@ -133,6 +136,17 @@ def resume_mismatch(old: dict, new: dict) -> list[str]:
 
 
 # ---- pacing (the same rule for both architectures) ----
+
+def quota_stop(unit_rows: list[dict]) -> Optional[str]:
+    """After a unit: a stop message if any of its trials got HTTP 429 (quota), else None.
+    The trials stay in the results as failures; the rest of the run continues with --resume."""
+    hit = [r for r in unit_rows if (r.get("n429") or 0) > 0]
+    if not hit:
+        return None
+    kinds = sorted({str(r.get("quota") or "unknown") for r in hit})
+    return (f"STOPPED: Gemini quota (HTTP 429, {'/'.join(kinds)} limit) in {', '.join(r['case'] for r in hit)}. "
+            "Those trials are kept as failures. Wait for the quota to reset, then run again with --resume.")
+
 
 def check_rpm(rpm: int, per_trial: int) -> Optional[str]:
     """A problem message if one trial's worst case does not fit in --rpm (pacing could never finish)."""

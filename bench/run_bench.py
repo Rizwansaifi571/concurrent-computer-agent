@@ -66,7 +66,7 @@ import ledger  # noqa: E402
 from cases import CASES_FILE, category, load_cases  # noqa: E402
 from run_m1_e2e import focus_text_box, run_concurrent  # noqa: E402
 from test_app import TestApp  # noqa: E402
-from trials import (MANIFEST, audio_for, can_start, check_audio, check_rpm, judge, landing,  # noqa: E402
+from trials import (MANIFEST, audio_for, can_start, check_audio, check_rpm, judge, landing, quota_stop,  # noqa: E402
                     load_manifest, make_plan, read_run, resume_mismatch, run_unit, unit_need)
 
 RESULTS = ROOT / "bench" / "results"
@@ -224,7 +224,7 @@ class Bench:
         pend = agent.pending_confirm
         box: dict = {}
         self.hook_replay(end_s, mover, box)
-        sent0, n503_0 = agent.planner.sent, agent.planner.n503
+        sent0, n503_0, n429_0 = agent.planner.sent, agent.planner.n503, agent.planner.n429
         tok0 = (agent.planner.tok_in, agent.planner.tok_out)
         sampler = Sampler()
         sampler.start()
@@ -258,7 +258,7 @@ class Bench:
         se = t0 + int(end_s * 1e9) if t0 else None
         se_check = t0 + int(check_s * 1e9) if t0 else None
         moved = next((e for e in events if e["ev"] == "moved"), None)
-        j = judge(case, setup_events, events)
+        j = judge(case, setup_events, events, code=r.get("code"))
         r = {k: v for k, v in r.items() if k not in ("case", "arch")}
         row = {**base, **r, **j, "setup_events": setup_events, "events": events,
                "t_replay_start_ns": t0, "speech_end_ns": se, "speech_end_check_ns": se_check, "speech_end_energy_ns": r.get("speech_end_est_ns"),
@@ -266,6 +266,7 @@ class Bench:
                "E2E_ms": ms(se, r.get("t_exec_done_ns")) if r.get("status") == "EXECUTED" else None,
                "E2E_ui_ms": ms(se, j["t_first_ui_event_ns"]),
                "api_requests": agent.planner.sent - sent0, "n503": agent.planner.n503 - n503_0,
+               "n429": agent.planner.n429 - n429_0, "quota": agent.planner.quota if agent.planner.n429 > n429_0 else None,
                "tok_in": agent.planner.tok_in - tok0[0], "tok_out": agent.planner.tok_out - tok0[1],
                "cpu": cpu, "names_wait_ms": names_wait_ms,
                "leftover_events": leftover, "extra_results": extra,
@@ -304,6 +305,8 @@ class Bench:
                 return "request cap reached before warm-up"
             await agent.warm(self.win)
             self.sync_ledger()
+            if agent.planner.n429:
+                return f"STOPPED: Gemini quota (HTTP 429, {agent.planner.quota} limit) at warm-up; no trial run"
             for unit in plan:
                 for order, arch in enumerate(unit["order"], 1):
                     todo = [c for c in unit["cases"] if (c, unit["rep"], arch) not in done]
@@ -323,7 +326,7 @@ class Bench:
                     if arch == "concurrent":
                         observer = Observer(agent.capture, lambda: [c["name"] for c in Executor.visible_controls(self.win)],
                                             thread_init=auto.UIAutomationInitializerInThread)
-                    st: dict = {"orch": None, "waited": None, "stop": None}
+                    st: dict = {"orch": None, "waited": None, "stop": None, "rows": []}
                     rep, need = unit["rep"], unit_need(reserve, len(todo), a.rpm)
 
                     async def pace() -> None:  # once per unit: never between d01 and its confirm d02
@@ -341,6 +344,7 @@ class Bench:
                         row = await self.trial(cid, rep, arch, order, i == 0, st["orch"])
                         row["pace_wait_s"] = st["waited"] if i == 0 else 0.0
                         self.write(row)
+                        st["rows"].append(row)
                         done[(cid, rep, arch)] = row
                         self.sync_ledger()
                         print(f"{len(done):4}/{self.header['n_trials']} {cid:26} r{rep} {arch:10} "
@@ -351,6 +355,8 @@ class Bench:
                     try:
                         if not await run_unit(todo, pace, run_one):
                             return st["stop"]
+                        if quota_stop(st["rows"]):  # quota: stop cleanly after this unit, resumable
+                            return quota_stop(st["rows"])
                     finally:
                         if observer is not None and observer.is_alive():
                             observer.stop()

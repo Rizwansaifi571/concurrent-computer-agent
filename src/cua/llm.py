@@ -51,6 +51,16 @@ class PlanResult:
     t_done_ns: Optional[int] = None  # when the answer (or error) was complete
 
 
+def quota_kind(message: str) -> str:
+    """Which Gemini quota a 429 names: per-day, per-minute or unknown (from its quotaId)."""
+    m = message.replace(" ", "").lower()
+    if "perday" in m:
+        return "per-day"
+    if "perminute" in m:
+        return "per-minute"
+    return "unknown"
+
+
 class Planner:
     def __init__(self, settings: Settings, api_key: str, log: EventLog):
         self.s, self.log = settings, log
@@ -58,6 +68,8 @@ class Planner:
         self.sent = 0
         self.sent_ns: list[int] = []
         self.n503 = 0
+        self.n429 = 0      # quota refusals (never retried: a retry would only spend more quota)
+        self.quota = None  # kind of the last 429: per-day | per-minute | unknown
         self.tok_in = self.tok_out = 0  # tokens reported by completed calls (cancelled calls report none)
         self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(
             api_version=settings.api_version,
@@ -112,6 +124,8 @@ class Planner:
                         break
                     except errors.APIError as e:
                         self.n503 += e.code == 503
+                        if e.code == 429:
+                            self.n429, self.quota = self.n429 + 1, quota_kind(str(e))
                         if e.code == 503 and attempt < self.s.retries_on_503:
                             self.log.emit("llm_retry", code=503, attempt=res.attempts, **trace)
                             continue

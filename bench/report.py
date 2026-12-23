@@ -75,7 +75,7 @@ def outcome(t: dict) -> str:
         return "correct"
     if t.get("wrong_action"):
         return "wrong_action"
-    return "no_action"
+    return "safe_failed"
 
 
 def table(headers: list[str], rows: list[list]) -> str:
@@ -96,11 +96,11 @@ def outcomes_table(trials: list[dict]) -> str:
         n = len(ts)
         c = Counter(outcome(t) for t in ts)
         p = lambda k: f"{100 * k / n:.1f}"  # noqa: E731
-        rows.append([a, n, p(c["correct"]), p(c["wrong_action"]), p(c["no_action"]),
+        rows.append([a, n, p(c["correct"]), p(c["wrong_action"]), p(c["safe_failed"]),
                      p(sum(t.get("code") == "TIMEOUT" for t in ts)), p(sum(t.get("code") == "HTTP_503" for t in ts)),
                      p(sum((t.get("n503") or 0) > 0 for t in ts)), p(sum(bool(t.get("split_utterance")) for t in ts)),
                      p(sum(bool(t.get("continued")) for t in ts))])
-    return table(["arch", "trials", "success %", "wrong action %", "no action (fail) %", "timeout %",
+    return table(["arch", "trials", "correct %", "wrong or unsafe action %", "safe, but failed %", "timeout %",
                   "failed on 503 %", "saw any 503 %", "split speech left over %", "joined continuation %"], rows)
 
 
@@ -164,7 +164,7 @@ def voice_table(trials: list[dict]) -> str:
             ok = [t["E2E_ms"] for t in ts if t.get("correct") and t.get("E2E_ms") is not None and is_action_case(t)]
             rows.append([v, a, len(ts), f"{100 * sum(bool(t.get('correct')) for t in ts) / len(ts):.1f}",
                          len(ok), fmt(pct(ok, 50)), fmt(pct(ok, 90))])
-    return table(["voice", "arch", "trials", "success %", "n correct actions", "median ms", "P90 ms"], rows) \
+    return table(["voice", "arch", "trials", "correct %", "n correct actions", "median ms", "P90 ms"], rows) \
         if rows else "No voice recorded in the trials."
 
 

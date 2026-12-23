@@ -80,7 +80,8 @@ async def run(name: str, cap: int) -> dict:
     ok, med = verdict([c["ms"] for c in calls], [c["error"] for c in calls])
     row = {"name": name, "start": start, "end": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
            "model": s.model, "calls": calls, "p50_ms": med, "fails": sum(1 for c in calls if c["error"]),
-           "http_requests": planner.sent, "rule": f"P50 < {P50_MAX_MS} ms and fails <= {MAX_FAILS}", "pass": ok}
+           "http_requests": planner.sent, "n429": planner.n429, "quota": planner.quota,
+           "rule": f"P50 < {P50_MAX_MS} ms and fails <= {MAX_FAILS}", "pass": ok}
     PROBES.parent.mkdir(parents=True, exist_ok=True)
     with open(PROBES, "a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
@@ -94,8 +95,9 @@ def main() -> None:
     a = p.parse_args()
     t0 = time.time()
     row = asyncio.run(run(a.name, a.cap))
-    print(f"P50 {row['p50_ms']} ms, fails {row['fails']}, {row['http_requests']} requests, "
-          f"{time.time() - t0:.0f} s -> {'PASS: start the run' if row['pass'] else 'FAIL: wait 30 min and probe again'}")
+    quota = f", HTTP 429 ({row['quota']} limit)" if row["n429"] else ""
+    print(f"P50 {row['p50_ms']} ms, fails {row['fails']}, {row['http_requests']} requests, {time.time() - t0:.0f} s"
+          f"{quota} -> {'PASS: start the run' if row['pass'] else 'FAIL: wait 30 min and probe again'}")
 
 
 if __name__ == "__main__":

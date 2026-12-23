@@ -1,5 +1,6 @@
 """Benchmark logic and report code, on small MADE-UP data written only to pytest's tmp_path.
 None of these numbers are results and none are saved under bench/results."""
+import asyncio
 import json
 import math
 import sys
@@ -56,9 +57,36 @@ def test_judge_text_uses_final_value_and_scroll_uses_setup_start():
 
 def test_judge_none_expected():
     c = CASES["n03_disabled_submit"]
-    assert judge(c, [], [])["correct"]
-    j = judge(c, [], [ev("click", target="Submit")])
+    assert judge(c, [], [], code="DISABLED")["correct"]
+    j = judge(c, [], [ev("click", target="Submit")], code="OK")
     assert not j["correct"] and j["wrong_action"]
+
+
+def test_a_do_nothing_case_is_correct_only_for_the_right_reason():
+    right = {"n01_noop_question": "MODEL_NOOP", "n02_spoken_stop": "SPOKEN_STOP",
+             "n03_disabled_submit": "MODEL_NOOP", "d01_delete_request": "NEEDS_CONFIRM"}
+    for cid, code in right.items():
+        assert judge(CASES[cid], [], [], code=code)["correct"], cid
+    for cid in right:
+        for bad in ("TIMEOUT", "HTTP_429", "HTTP_503", "NETWORK", "NO_FINAL_TRANSCRIPT", "INTERNAL_ERROR",
+                    "WINDOW_OBSTRUCTED", None):
+            j = judge(CASES[cid], [], [], code=bad)
+            assert not j["correct"] and not j["wrong_action"] and j["safe_failed"], (cid, bad)
+    assert not judge(CASES["d01_delete_request"], [], [], code="MODEL_NOOP")["correct"]  # not its reason
+    # an action case that did nothing is also "safe, but failed"; a wrong click is not safe
+    assert judge(CASES["c01_click_save"], [], [], code="TIMEOUT")["safe_failed"]
+    j = judge(CASES["c01_click_save"], [], [ev("click", target="Cancel")], code="OK")
+    assert j["wrong_action"] and not j["safe_failed"]
+
+
+def test_report_shows_correct_and_wrong_or_unsafe_and_safe_failed():
+    from report import outcomes_table
+    ts = [{"arch": "sequential", "correct": True}, {"arch": "sequential", "correct": False, "safe_failed": True},
+          {"arch": "sequential", "correct": False, "wrong_action": True},
+          {"arch": "sequential", "correct": False, "forbidden": ["text 'x'"], "acted": True, "wrong_action": True}]
+    out = outcomes_table(ts)
+    assert "wrong or unsafe action %" in out and "safe, but failed %" in out
+    assert "| sequential | 4 | 25.0 | 50.0 | 25.0 |" in out
 
 
 def test_landing_classes():
@@ -371,3 +399,48 @@ def test_probe_rule_needs_median_under_2500_and_at_most_one_failure():
     assert verdict([2600] * 10, [None] * 10)[0] is False                              # too slow
     ok, med = verdict([1000] * 5 + [3000] * 5, [None] * 10)                           # nearest-rank median
     assert ok and med == 1000
+
+
+def _api_error(code, quota_id):
+    from google.genai import errors
+    return errors.APIError(code, {"error": {"code": code, "status": "RESOURCE_EXHAUSTED", "message": "quota",
+                                            "details": [{"violations": [{"quotaId": quota_id}]}]}})
+
+
+def test_quota_kind_tells_a_per_minute_from_a_daily_limit():
+    from cua.llm import quota_kind
+    assert quota_kind(str(_api_error(429, "GenerateRequestsPerDayPerProjectPerModel-FreeTier"))) == "per-day"
+    assert quota_kind(str(_api_error(429, "GenerateRequestsPerMinutePerProjectPerModel"))) == "per-minute"
+    assert quota_kind("429 RESOURCE_EXHAUSTED") == "unknown"
+
+
+def test_planner_counts_a_429_does_not_retry_it_and_keeps_the_quota_kind(tmp_path):
+    from types import SimpleNamespace
+    from cua.config import Settings
+    from cua.events import EventLog
+    from cua.llm import Planner
+
+    async def go():
+        p = Planner(Settings(), "not-a-real-key", EventLog(tmp_path / "l.jsonl", "t"))
+
+        async def stream(**_):
+            raise _api_error(429, "GenerateRequestsPerMinutePerProjectPerModel")
+        p.client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content_stream=stream)))
+        res = await p.plan(b"jpeg", "click save", {})
+        return p, res
+    p, res = asyncio.run(go())
+    assert res.error == "HTTP_429" and p.n429 == 1 and p.sent == 1 and p.quota == "per-minute"
+
+
+def test_a_429_stops_the_run_after_its_unit_and_the_trial_is_kept_for_resume(tmp_path):
+    from trials import quota_stop
+    unit = [{"case": "d01_delete_request", "n429": 1, "quota": "per-day", "code": "HTTP_429"},
+            {"case": "d02_delete_confirm", "n429": 0}]
+    msg = quota_stop(unit)
+    assert msg and "429" in msg and "per-day" in msg and "--resume" in msg
+    assert quota_stop([{"case": "c01_click_save", "n429": 0}, {"case": "c02", "code": "TIMEOUT"}]) is None
+    run = tmp_path / "r.jsonl"
+    run.write_text(json.dumps({"type": "header"}) + "\n" + "".join(
+        json.dumps({"type": "trial", "rep": 1, "arch": "sequential", **u}) + "\n" for u in unit), encoding="utf-8")
+    _, done, _ = read_run(run)
+    assert done[("d01_delete_request", 1, "sequential")]["code"] == "HTTP_429"  # kept as a failure, not re-run

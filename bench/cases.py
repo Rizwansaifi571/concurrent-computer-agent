@@ -29,6 +29,8 @@ def load_cases(path: Path = CASES_FILE) -> list[dict]:
         c["forbid"] = [str(f) for f in c["forbid"] or []]
         if len(c["expect"]) != 1:
             raise ValueError(f"{path}: case {c['id']} needs exactly one expect key")
+        if ("none" in c["expect"]) != bool(c.get("right_codes")):
+            raise ValueError(f"{path}: case {c['id']}: right_codes is needed exactly when expect is none")
     ids = [c["id"] for c in cases]
     if len(set(ids)) != len(ids):
         raise ValueError(f"{path}: duplicate case ids")

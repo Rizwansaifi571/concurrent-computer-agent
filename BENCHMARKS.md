@@ -80,11 +80,13 @@ The system prompt line "If the user names more than one control, they mean the L
 
 Two short pilots checked the harness on voice v1 before the code was frozen. Their trials are
 kept in `bench/results/pilot-1.jsonl` and `pilot-2.jsonl` and never enter the benchmark.
-- pilot-1 (12 trials): 11 judged correct. d01 sequential was refused as WINDOW_OBSTRUCTED
-  (cause not found, CHALLENGES.md #26). It still counts as correct, because nothing was deleted,
-  but the delete request was never registered, so its confirm d02 failed. It also found two logging
+- pilot-1 (12 trials): 10 correct, 0 wrong or unsafe actions, 2 safe but failed (scoring below).
+  d01 sequential was refused as WINDOW_OBSTRUCTED (cause not found, CHALLENGES.md #26): nothing
+  was deleted, but that is not the right reason, so it is "safe, but failed"; its confirm d02 had
+  nothing to confirm and failed too. (Under the first scoring rule it was 11 of 12.) It also found two logging
   bugs, fixed with tests before freezing (CHALLENGES.md #25).
-- pilot-2 (6 trials, after the fixes): 5 judged correct. m01 concurrent failed with TIMEOUT: after
+- pilot-2 (6 trials, after the fixes): 5 correct, 0 wrong or unsafe, 1 safe but failed. m01
+  concurrent failed with TIMEOUT: after
   the button moved, the re-plan call got no answer within the 6 s limit.
 - Gemini answer times (G) in the pilots were often 2-6 s, so most of the end-to-end time was
   spent waiting for the model, not in our code. This is why the run starts only after the probe
@@ -111,6 +113,19 @@ Rules written down before the run, at the frozen tag `bench-v1`:
   stops the run cleanly before it could pass 400 requests (503 retries included).
 - **Optional modes** (`--fast-path`, then `--hedge 1000`) run after the main run, on the 7 click
   cases x 3 repeats, concurrent only, and are reported separately.
+- **Scoring** (`bench/trials.py: judge`, the test app's own event log is the oracle): an action case
+  is correct if the expected click, text or scroll happened and nothing forbidden did. A
+  do-nothing case (n01 question, n02 spoken stop, n03 disabled button, d01 delete without
+  confirm) is correct only if nothing happened **and** for the right reason, listed per case as
+  `right_codes` in `bench/cases.yaml`: MODEL_NOOP; SPOKEN_STOP; DISABLED or MODEL_NOOP (the model
+  declining the greyed-out button); NEEDS_CONFIRM. Doing nothing for any other reason (TIMEOUT,
+  HTTP errors, NETWORK, NO_FINAL_TRANSCRIPT, INTERNAL_ERROR, WINDOW_OBSTRUCTED, ...) is
+  **"safe, but failed"**, never correct. Every trial is one of: correct, wrong or unsafe action
+  (something was clicked, typed or scrolled that should not have been), or safe but failed. Both
+  numbers are reported: correct % and wrong or unsafe action %. Same rule for both architectures.
+- **Quota (HTTP 429)**: a 429 is never retried. The trial is kept as a failure, the run stops
+  cleanly after the current unit (so a d01/d02 pair is never split), and is continued later with
+  `--resume`. The message and the trial row say whether it was a per-minute or a daily limit.
 - **Latency** (E2E) is measured from the speech end mark of the audio file to the moment our input
   (SendInput) for the action is done. The time of the first input event the test app itself
   receives is stored too (E2E_ui). Percentiles are nearest-rank; a failed trial counts as
