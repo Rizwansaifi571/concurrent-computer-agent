@@ -404,11 +404,13 @@ def test_r4_1_every_clear_demo_command_runs_instantly_and_maps_to_its_checklist_
     for i, s in enumerate(DEMO):
         if i == 2:
             continue  # 'Pause the song' is a local player control (test below)
+        if i == 1:  # combined, and song names are often misheard: the planner hears the audio
+            assert quick(s) is None
+            continue
         steps = quick(s)
         assert steps and len(steps) == 1, s
         got[i] = steps[0]
         assert checklist_item(steps[0]) == i, s
-    assert got[1].query == "kya baat hai by harrdy sandhu" and got[1].site == "YouTube Music"
     assert got[3].level == 40 and got[4].text == "Hello Sky Dive" and got[5].name == "SkyDive"
     assert got[6].expression == "125*48" and got[8].site == GITHUB_REPOS and got[10].app == "chrome"
     assert got[7].op == "search" or got[7].op == "open_site"
@@ -463,3 +465,20 @@ def test_r4_5_folder_step_changes_nothing_when_it_exists_and_ticks_need_a_check(
     sky.tick(5, "failed")  # an item checked once stays ticked
     assert sky.items[5] == "ok" and sky.items[9] == "unchecked" and sent[-1]["items"][5] == "ok"
     assert len(CHECKLIST) == 15
+
+
+def test_r4_6_live_run1_splits_and_mishearings():
+    """Live run 1 (Indian voice): pauses split sentences, 'Pause' heard as 'Post', a song name
+    with 'buy' in it, commas from pauses."""
+    from cua.skydive import decide_final, local_control, needs_more, quick, refused_goal, vet, PlanStep, worth_asking
+    assert local_control("Post a song", youtube=True) == ("key", "k") and worth_asking("Post a song")
+    assert local_control("post", youtube=True) is None
+    assert not refused_goal("Open YouTube Music and Play, Kaya bought high buy, Harry Sandu.")
+    assert vet(PlanStep(op="play_youtube", query="kaya bought high buy"), "x")[0]
+    assert quick("Open YouTube Music and play Kya Baat Hai by Harrdy Sandhu") is None   # combined: planner + audio
+    assert quick("Set volume, to 40%.")[0].level == 40
+    assert worth_asking("Create a folder.") and needs_more("Create a folder.") and needs_more("Open Notepad End Type")
+    assert needs_more("Open Calculator and") and not needs_more("Open Calculator")
+    assert decide_final("Open Calculator and", 0, False, "and calculate.", int(0.5e9))[0] == "join"
+    assert decide_final("Create a folder.", 0, False, "named Skydive on desktop.", int(0.5e9))[0] == "join"
+    assert quick("Create a folder, named Skydive on desktop.")[0].name == "Skydive"

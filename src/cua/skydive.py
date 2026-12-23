@@ -91,6 +91,8 @@ def is_multi_step(goal: str) -> bool:
 
 
 def refused_goal(goal: str) -> Optional[str]:
+    if re.search(r"\bplay\b", _norm(goal)):  # 'Kaya bought high buy' is a misheard song name, not a purchase
+        return None
     hit = _has(goal, REFUSED)
     return f"I don't do '{hit}' tasks (passwords, sign-ins, payments, deleting, settings)" if hit else None
 
@@ -176,7 +178,8 @@ def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bo
         return "stop", new_text
     new_text = split_correction_start(new_text)
     soon = bool(prev_text) and new_start_ns - prev_final_ns <= text.CONT_WINDOW_S * 1e9
-    if soon and (text.is_continuation(new_text) or not worth_asking(new_text)):
+    starts_and = text.words(new_text)[:1] in (["and"], ["then"], ["also"])
+    if soon and (text.is_continuation(new_text) or starts_and or not worth_asking(new_text)):
         # a correction, or the rest of a command split by a pause ('Calculate 5.' + 'multiplied by 6.')
         return ("ignore", None) if prev_executed else ("join", text.join_continuation(prev_text, new_text))
     return ("new", new_text) if worth_asking(new_text) else ("ignore", None)
@@ -187,6 +190,9 @@ _DROP = {"please", "now", "the", "it", "video", "a", "bit", "little", "again", "
 
 def local_control(goal: str, youtube: bool) -> Optional[tuple[str, object]]:
     """Fast controls without the model: scroll in any allowed window; YouTube player keys."""
+    if youtube and re.fullmatch(r"(?:pause|post|pose|paws|pass|pours)(?: (?:the|a|this))? (?:song|music|video)",
+                                " ".join(text.words(goal))):
+        return "key", "k"  # 'Pause the song' with an Indian accent was heard 'Post a song'
     p = " ".join(t for t in text.words(goal) if t not in _DROP)
     if p == "scroll down":
         return "scroll", 5
@@ -261,7 +267,7 @@ INTENT_SYSTEM = (
     "(empty unless kind is 'plan'). Step ops and their fields: open_app(app: a Start menu app name such as "
     "'Calculator', 'Notepad', 'Paint'); open_site(site: a site name such as 'YouTube' or 'Wikipedia'); "
     "search(site, query); play_youtube(query: what to play; if no song, artist or genre is named, "
-    "'popular music'); calculate(expression: only digits, + - * / ( ) and ., e.g. '5*6'); write(text: the "
+    "'popular music'; site: 'YouTube Music' if the user asked for YouTube Music); calculate(expression: only digits, + - * / ( ) and ., e.g. '5*6'); write(text: the "
     "exact words the user asked to write); click(target: the visible label to click in the open window); "
     "scroll(direction: 'up' or 'down'); key(key: e.g. 'enter', 'space', 'k'); set_volume(level: 0-100); "
     "create_folder(name: a folder on the Desktop); switch_to(app); screenshot; minimise_all; open_settings "
@@ -307,12 +313,13 @@ OWN_APPS = {"calculator": "calculator", "calc": "calculator", "notepad": "notepa
             "mspaint": "paint", "ms paint": "paint", "browser": "browser", "edge": "browser",
             "microsoft edge": "browser", "the browser": "browser", "web browser": "browser",
             "youtube": "browser", "google": "browser", "chrome": "browser", "google chrome": "browser"}
-INTENT_WORDS = VERBS | {"calculate", "compute", "write", "close", "launch", "start", "quit", "exit",
+INTENT_WORDS = VERBS | {"create", "make", "set", "switch", "take", "minimise", "minimize", "navigate", "turn", "change",
+                        "calculate", "compute", "write", "close", "launch", "start", "quit", "exit",
                         "multiply", "add", "subtract", "divide", "put", "note", "jot", "listen", "need", "want"}
 INTENT_NAMES = {"youtube", "google", "calculator", "notepad", "paint", "browser", "edge", "gmail",
                 "wikipedia", "website"}
 MIN_EARLY_WORDS = 4  # shorter partials ("Open the door." for "Open the...") were often wrong
-DANGLING = {"the", "a", "an", "to", "for", "and", "or", "of", "on", "in", "with", "some", "first", "second",
+DANGLING = {"type", "folder", "end", "the", "a", "an", "to", "for", "and", "or", "of", "on", "in", "with", "some", "first", "second",
             "play", "open", "search", "write", "type", "calculate", "by", "multiplied", "divided", "plus",
             "minus", "times", "into", "my", "me", "please", "then", "is", "at", "from", "about", "close"}
 
@@ -376,7 +383,7 @@ def worth_asking(s: str) -> bool:
     w = text.words(s)
     if not w or len(w) > 16:
         return False
-    if is_command(s) or quick(s) is not None:
+    if is_command(s) or quick(s) is not None or local_control(s, youtube=True):
         return True
     i = 0
     while i < len(w) and w[i] in LEAD | {"i", "to", "would", "like", "lets", "let", "me", "and", "also"}:
@@ -428,7 +435,7 @@ def vet(step: PlanStep, transcript: str) -> tuple[bool, str]:
         return False, "volume to what level?"
     elif op == "switch_to" and not (step.app or "").strip():
         return False, "switch to which app?"
-    if op in ("search", "play_youtube") and _has(step.query or "", REFUSED):
+    if op == "search" and _has(step.query or "", REFUSED):
         return False, "that search has words I don't act on"
     return True, ""
 
@@ -552,6 +559,7 @@ def display_matches(display: str, expected: Optional[str]) -> bool:
 def quick(s: str, github_user: Optional[str] = None) -> Optional[list[PlanStep]]:
     """A clear single command -> its steps, run at once with no model. None = unclear or combined:
     the planner decides. Only fixed step types; the text parts come from what was said."""
+    s = re.sub(r",\s+", " ", s)  # the recogniser puts commas where the speaker paused
     n = re.sub(r"\s+", " ", re.sub(r"^(?:please|ok|okay|hey|now)\s+|\s+please$", "", _norm(s))).strip()
     n = n.rstrip(".!?, ")
     P = PlanStep
@@ -559,11 +567,6 @@ def quick(s: str, github_user: Optional[str] = None) -> Optional[list[PlanStep]]
         return [P(op="open_app", app="browser")]
     if re.fullmatch(r"open (?:the )?youtube music", n):
         return [P(op="open_site", site="YouTube Music")]
-    m = re.fullmatch(r"(?:open (?:the )?youtube music,? and |on youtube music,? )?play (.+?)(?: on (youtube music|youtube))?", n)
-    if m and not re.search(r"\b(?:first|second|next|previous|it|this|that)\b", m.group(1)) and "youtube music" in n:
-        return [P(op="play_youtube", query=m.group(1).strip(" ,"), site="YouTube Music")]
-    if m and m.group(2) == "youtube" and not re.search(r"\b(?:first|second|next|previous|it|this|that)\b", m.group(1)):
-        return [P(op="play_youtube", query=m.group(1).strip(" ,"))]
     m = re.fullmatch(r"(?:set|change|turn) (?:the )?(?:system |computer )?volume (?:to|at) (\d{1,3}) ?(?:%|percent)?", n)
     if m and int(m.group(1)) <= 100:
         return [P(op="set_volume", level=int(m.group(1)))]
@@ -616,3 +619,10 @@ def checklist_item(st: PlanStep) -> Optional[int]:
         return 7
     return {"play_youtube": 1, "set_volume": 3, "write": 4, "create_folder": 5, "calculate": 6, "search": 7,
             "switch_to": 10, "screenshot": 11, "minimise_all": 12, "open_settings": 13}.get(op)
+
+
+def needs_more(s: str) -> bool:
+    """Does the sentence stop mid-way ('Open Calculator and', 'Create a folder.')? Then wait for the
+    rest before acting: an Indian English speaker's pause often splits one command in two."""
+    w = text.words(s)
+    return bool(w) and (w[-1] in DANGLING or bool(re.fullmatch(r"(?:create|make) (?:a )?(?:new )?folder", " ".join(w))))

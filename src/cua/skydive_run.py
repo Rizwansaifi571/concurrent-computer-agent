@@ -444,7 +444,7 @@ class Watch(threading.Thread):
                 if user32.GetAsyncKeyState(0x1B) & 0x8000:
                     reason = "Escape pressed"
                 elif abs(x - ex[0]) > 6 or abs(y - ex[1]) > 6:
-                    reason = "you moved the mouse"
+                    reason = f"you moved the mouse ({ex[0]},{ex[1]} -> {x},{y})"
             if reason:
                 self.active = False
                 self.on_stop(reason)
@@ -475,6 +475,13 @@ class Debounce:
 
 class Stopped(Exception):
     pass
+
+
+def checklist_safe_open(sky, name: str) -> Optional[tuple[str, str]]:
+    """The Start menu app a spoken 'open X' would launch, or None (list not loaded yet = None)."""
+    if sky.apps is None and sky._apps_task.done() and not sky._apps_task.exception():
+        sky.apps = sky._apps_task.result()
+    return skydive.match_start_app(name, sky.apps) if sky.apps else None
 
 
 INTENT_CFG = types.GenerateContentConfig(
@@ -654,6 +661,7 @@ class Skydive:
             return
         p = skydive.resolve_correction(partial)
         if (u["n"] >= skydive.MAX_EARLY or not skydive.sounds_complete(partial) or skydive.quick(p)
+                or not re.match(r"(?:please |can you |now )?(?:open youtube music and |open youtube and )?play\b", skydive._norm(p))
                 or skydive.refused_goal(p) or self._local(p) or self.agent.planner.sent + 2 > self.limit):
             return
         u["n"] += 1
@@ -751,7 +759,14 @@ class Skydive:
         if held is not None:
             r["held_ms"] = held
         s = skydive.resolve_correction(said)
+        if skydive.needs_more(s):  # 'Open Calculator and' ... the rest usually follows after a pause
+            await asyncio.sleep(0.7)
+            held = await hold_for_words(self._undecided, max_s=2.0)
+            r["held_ms"] = (r.get("held_ms") or 0) + 700 + (held or 0)
         qs = None if early else skydive.quick(s, self.github_user)
+        if qs and len(qs) == 1 and qs[0].op == "open_app" and not skydive.OWN_APPS.get(
+                skydive._key(qs[0].app).removeprefix("the ").strip()) and checklist_safe_open(self, qs[0].app) is None:
+            qs = None  # no such Start menu app: maybe misheard ('Notepad End Type'); the planner decides
         if qs:  # a clear single command: run at once, no model
             for st in qs:
                 ok, why = skydive.vet(st, s)
@@ -893,6 +908,7 @@ class Skydive:
             if not (alive and await self.agent.executor.call(notepad_selected, w.hwnd, self.note.name)):
                 return "unchecked", ""
             got = await self.agent.executor.call(notepad_text, w.hwnd)
+            rec["read_back"] = got[:80]  # the agent's own file
             return ("ok", "my Notepad tab has the text") if got.strip() == st.text.strip() else ("failed", "text differs")
         if op == "play_youtube":
             b = await self.agent.executor.call(media_button, w.hwnd) if alive else None
