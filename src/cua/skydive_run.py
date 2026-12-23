@@ -31,11 +31,12 @@ import uiautomation as auto
 from . import skydive, text, winapi
 from .asr import TranscriptEvent
 from .baseline import Agent
-from .capture import crop_bgr, encode_jpeg, region_mean_diff
+from .capture import crop_bgr, encode_jpeg, patch_mean_diff, region_mean_diff
 from .config import ROOT, Settings
 from .events import EventLog, now_ns
 from .execute import TargetWindow
-from .protocol import norm_to_px
+from .pipeline import hold_for_words
+from .protocol import ModelAction, norm_to_px
 
 PROFILE = ROOT / ".skydive" / "edge-profile"
 LEDGER = ROOT / "bench" / "results" / "requests_skydive.jsonl"
@@ -294,6 +295,9 @@ class Skydive:
         self.stop_reason: Optional[str] = None
         self.pending: Optional[str] = None
         self.results: list[dict] = []
+        self.hedge = 0                          # --hedge ms (0 = off)
+        self.prev: Optional[dict] = None        # last command: text, final_ns, r (continuation rule)
+        self.utts: dict[int, dict] = {}         # per utterance: start_ns, words, final, early call
         self.watch = Watch(agent, self._stop_from_thread)
         self.watch.start()
 
@@ -308,8 +312,73 @@ class Skydive:
     def _req(self) -> str:
         return f"{self.agent.planner.sent}/{self.limit}"
 
-    async def handle(self, said: str, t0: int) -> None:
-        """A final transcript: it replaces whatever is running, at once."""
+    async def on_event(self, ev: TranscriptEvent, speech_end_ns: Optional[int] = None) -> None:
+        """Every transcript event. Partials may start an early model call; a final goes through the
+        noise filter and the continuation rule before it may start or replace a task."""
+        u = self.utts.setdefault(ev.utt_id, {"start_ns": ev.t_ns, "words": "", "final": False, "spec": None, "n": 0,
+                                             "sent0": self.agent.planner.sent})
+        u["words"] = ev.text
+        if not ev.final:
+            if ev.text.strip():
+                self._maybe_early(u, ev.text)
+            return
+        u["final"] = True
+        prev = self.prev
+        kind, said = skydive.decide_final(prev and prev["text"], prev["final_ns"] if prev else 0,
+                                          bool(prev and prev["r"].get("executed")), ev.text, u["start_ns"])
+        self.log.emit("skydive_heard", text=ev.text, decision=kind, utt=ev.utt_id)
+        if kind == "ignore":
+            self._cancel_early(u)
+            print(f"[IGNORED] {ev.text!r}: not a command, nothing sent", flush=True)
+            if not (self.task and not self.task.done()):
+                self.panel.set(heard=ev.text, state="ignored (not a command)", action="", time="", mode="")
+            return
+        early, sp = None, u["spec"]
+        if kind == "new" and sp and text.speculation_matches(sp["text"], said):
+            early, u["spec"] = sp, None
+        else:
+            self._cancel_early(u)
+        await self.handle(said, speech_end_ns or ev.t_ns, early=early, final_ns=ev.t_ns, joined=kind == "join",
+                          sent0=u["sent0"])
+
+    def _maybe_early(self, u: dict, partial: str) -> None:
+        sp = u["spec"]
+        if sp and text.speculation_matches(sp["text"], partial):
+            return
+        self._cancel_early(u)
+        if self.task and not self.task.done():
+            return
+        have = (self.win is not None and winapi.is_window(self.win.hwnd)
+                and winapi.foreground_hwnd() == self.win.hwnd and not covered(self.win))
+        if not skydive.can_start_early(partial, u["n"], have) or self.agent.planner.sent + self._worst() > self.limit:
+            return
+        u["n"] += 1
+        _, goal = skydive.split_local(partial)
+        u["spec"] = {"text": partial, "t_ns": now_ns(), "n": u["n"],
+                     "task": asyncio.create_task(self._shot_and_plan(goal, [], {"skydive": True, "early": u["n"]}))}
+        self.log.emit("skydive_early_start", text=partial, n=u["n"])
+        self.panel.set(heard=partial, state="early start", mode="model")
+
+    def _cancel_early(self, u: dict) -> None:
+        if u.get("spec"):
+            if not u["spec"]["task"].done():
+                u["spec"]["task"].cancel()
+            self.log.emit("skydive_early_cancelled", text=u["spec"]["text"])
+            u["spec"] = None
+
+    def _undecided(self) -> bool:
+        """New speech started after the running command's final and has no words yet, or starts
+        like a correction: wait before executing (the main engine's hold rule)."""
+        since = self.prev["final_ns"] if self.prev else 0
+        return any(u["start_ns"] > since and not u["final"] and (not u["words"].strip() or text.is_continuation(u["words"]))
+                   for u in self.utts.values())
+
+    def _worst(self) -> int:
+        return (2 if self.hedge else 1) * (1 + self.agent.s.retries_on_503)
+
+    async def handle(self, said: str, t0: int, early: Optional[dict] = None, final_ns: Optional[int] = None,
+                     joined: bool = False, sent0: Optional[int] = None) -> None:
+        """A command: it replaces whatever is running, at once."""
         if self.task and not self.task.done():
             self._stop(f"replaced by: {said!r}")
             await asyncio.gather(self.task, return_exceptions=True)
@@ -324,13 +393,15 @@ class Skydive:
                 return
             said, confirmed, self.pending = self.pending, True, None
         self.stop_reason = None
-        self.task = asyncio.create_task(self._run(said, t0, confirmed))
+        r = {"said": said, "t0_ns": t0, "final_ns": final_ns, "joined": joined, "steps": [],
+             "requests_before": self.agent.planner.sent if sent0 is None else sent0}  # early calls count too
+        self.prev = {"text": said, "final_ns": final_ns or now_ns(), "r": r}
+        self.task = asyncio.create_task(self._run(said, t0, confirmed, r, early))
 
-    async def _run(self, said: str, t0: int, confirmed: bool) -> None:
-        r = {"said": said, "t0_ns": t0, "steps": [], "requests_before": self.agent.planner.sent}
+    async def _run(self, said: str, t0: int, confirmed: bool, r: dict, early: Optional[dict] = None) -> None:
         self.watch.arm()
         try:
-            r.update(await self._task(said, t0, confirmed, r))
+            r.update(await self._task(said, t0, confirmed, r, early))
         except asyncio.CancelledError:
             r.update(status="STOPPED", reason=self.stop_reason or "cancelled")
         except Stopped as e:
@@ -339,7 +410,8 @@ class Skydive:
             r.update(status="FAILED", reason=f"internal error: {e!r}"[:200])
         finally:
             self.watch.disarm()
-        r["total_ms"] = round((now_ns() - t0) / 1e6)
+        r["total_ms"] = round((now_ns() - t0) / 1e6)  # from the end of speech (or the typed command)
+        r["from_final_ms"] = round((now_ns() - r["final_ns"]) / 1e6) if r.get("final_ns") else None
         r["requests"] = self.agent.planner.sent - r["requests_before"]
         state = {"DONE": "done", "STOPPED": "stopped"}.get(r["status"], "failed")
         self.panel.set(state=f"{state}: {r.get('reason', '')}"[:70] if r["status"] != "DONE" else "done",
@@ -349,26 +421,34 @@ class Skydive:
         print(f"[{r['status']}] {said!r}: {r.get('reason', '')} | {r['total_ms']} ms | "
               f"{r['requests']} requests | steps: {[s['what'] for s in r['steps']]}", flush=True)
 
-    async def _task(self, said: str, t0: int, confirmed: bool, r: dict) -> dict:
+    async def _task(self, said: str, t0: int, confirmed: bool, r: dict, early: Optional[dict] = None) -> dict:
         why = skydive.refused_goal(said)
         if why:
             raise Stopped(why)
-        steps, goal = skydive.split_local(said)
+        held = await hold_for_words(self._undecided, max_s=2.5)  # is the user still correcting?
+        if held is not None:
+            r["held_ms"] = held
+        steps, goal = skydive.split_local(skydive.resolve_correction(said))
         for st in steps:
             self.panel.set(state="opening", action=st.label, mode="local")
             t = now_ns()
             await self.open(st)
+            r["executed"] = True
             r["steps"].append({"what": st.label, "mode": "local", "ms": round((now_ns() - t) / 1e6)})
             self.panel.set(time=f"{(now_ns() - t0) / 1e9:.2f} s", action=f"{st.label} (done)")
         if not goal:
             return {"status": "DONE", "reason": ""}
         if self.win is None or not winapi.is_window(self.win.hwnd):
             raise Stopped("open an app first: YouTube, Google, the browser, Calculator or Notepad")
+        lc = skydive.local_control(goal, youtube="YouTube" in window_title(self.win.hwnd))
+        if lc:
+            await self.local_step(lc, goal, r)
+            return {"status": "DONE", "reason": ""}
         multi = skydive.is_multi_step(goal)
         budget = skydive.MAX_ACTIONS - len(steps) if multi else 1
         history: list[str] = []
-        for _ in range(budget):
-            done = await self.model_step(goal, history, confirmed, r, multi)
+        for i in range(budget):
+            done = await self.model_step(goal, history, confirmed, r, multi, early if i == 0 else None)
             if done:
                 return {"status": "DONE", "reason": ""}
         if not multi:
@@ -430,6 +510,42 @@ class Skydive:
         if st.app == "browser":
             await asyncio.sleep(1.0)  # let the page draw before any screenshot
 
+    async def local_step(self, lc: tuple, goal: str, r: dict) -> None:
+        """Scroll / YouTube keys without the model, through the same checks and stops."""
+        await self.ready_window()
+        kind, arg = lc
+        l, t_, rr, b = self.win.rect()
+        if kind == "scroll":
+            a = ModelAction(action="scroll", x=500, y=500, scroll=arg, target="page", conf=1.0)
+            px, desc = ((l + rr) // 2, (t_ + b) // 2), f"scroll {'down' if arg > 0 else 'up'}"
+        else:
+            focused = await self.agent.executor.call(lambda: getattr(auto.GetFocusedControl(), "ControlTypeName", ""))
+            if focused == "EditControl":
+                raise Stopped("the cursor is in a text box: say it again after clicking the video")
+            a = ModelAction(action="key", keys=[arg], target="player", conf=1.0)
+            px, desc = None, {"k": "play/pause (k)", "m": "mute (m)", "f": "full screen (f)"}[arg]
+        v = skydive.check_step(a, goal)
+        if not v.ok:
+            raise Stopped(f"refused: {v.reason}")
+        self.panel.set(state="acting", action=desc, mode="local")
+        er = await asyncio.shield(self.agent.executor.call(self._input, a, px))
+        if er:
+            raise Stopped(er)
+        r["executed"] = True
+        r["steps"].append({"what": desc, "mode": "local"})
+
+    async def _shot_and_plan(self, goal: str, history: list[str], tr: dict) -> dict:
+        """Screenshot of the allowed window only, then one model call (hedged with --hedge)."""
+        t_shot = now_ns()
+        frame = self.agent.capture.latest()
+        rect = self.win.rect()
+        bgr, (ox, oy) = crop_bgr(frame, rect)
+        jpeg = encode_jpeg(bgr, self.agent.s.jpeg_quality)
+        instruction = f"GOAL: {goal}\nDONE SO FAR: {'; '.join(history) or 'nothing yet'}\nWINDOW: {self.app}"
+        res = await plan_call(self.agent.planner, jpeg, instruction, tr, self.hedge)
+        return {"frame": frame, "rect": rect, "w": bgr.shape[1], "h": bgr.shape[0], "ox": ox, "oy": oy,
+                "res": res, "t_shot": t_shot}
+
     async def ready_window(self) -> None:
         """Pause while another window is in front; never capture or act then."""
         t, logged = time.monotonic(), False
@@ -456,23 +572,33 @@ class Skydive:
                 logged = True
             await asyncio.sleep(0.2)
 
-    async def model_step(self, goal: str, history: list[str], confirmed: bool, r: dict, multi: bool) -> bool:
-        """One screenshot -> one model action -> checks -> input -> screen check. True = goal done."""
+    async def model_step(self, goal: str, history: list[str], confirmed: bool, r: dict, multi: bool,
+                         early: Optional[dict] = None) -> bool:
+        """One screenshot -> one model action -> checks -> stale check -> input -> screen check.
+        True = goal done. An early (speculative) answer is used when its text matched the final."""
         await self.ready_window()
-        t_shot = now_ns()
-        frame = self.agent.capture.latest()
-        rect = self.win.rect()
-        bgr, (ox, oy) = crop_bgr(frame, rect)
-        jpeg = encode_jpeg(bgr, self.agent.s.jpeg_quality)
-        if self.agent.planner.sent + 1 + self.agent.s.retries_on_503 > self.limit:
-            raise Stopped(f"request limit reached ({self._req()})")
-        self.panel.set(state="thinking", mode="model", requests=self._req())
-        instruction = (f"GOAL: {goal}\nDONE SO FAR: {'; '.join(history) or 'nothing yet'}\nWINDOW: {self.app}")
-        res = await self.agent.planner.plan(jpeg, instruction, {"skydive": True})
+        for attempt in (1, 2):
+            if early and attempt == 1:
+                self.panel.set(state="early start: using it", mode="model (early start)")
+                shot = await early["task"]
+            else:
+                if self.agent.planner.sent + self._worst() > self.limit:
+                    raise Stopped(f"request limit reached ({self._req()})")
+                self.panel.set(state="thinking", mode="model", requests=self._req())
+                shot = await self._shot_and_plan(goal, history, {"skydive": True, "attempt": attempt})
+            done = await self._act_on(shot, goal, history, confirmed, r, multi, early_used=bool(early and attempt == 1))
+            if done != "STALE":
+                return done
+            self.log.emit("skydive_stale", attempt=attempt, goal=goal)
+        raise Stopped("the target changed again after a fresh screenshot: not clicking")
+
+    async def _act_on(self, shot: dict, goal: str, history: list[str], confirmed: bool, r: dict, multi: bool,
+                      early_used: bool):
+        frame, rect, ox, oy, res, t_shot = shot["frame"], shot["rect"], shot["ox"], shot["oy"], shot["res"], shot["t_shot"]
         self.panel.set(requests=self._req())
         a = res.action
-        step = {"what": None, "mode": "model", "G_ms": res.total_ms, "error": res.error,
-                "action": a.model_dump(exclude_none=True) if a else None}
+        step = {"what": None, "mode": "model", "early": early_used, "G_ms": res.total_ms, "error": res.error,
+                "hedged": res.hedged, "action": a.model_dump(exclude_none=True) if a else None}
         r["steps"].append(step)
         if res.error or a is None:
             raise Stopped(f"model call failed: {res.error}")
@@ -481,7 +607,7 @@ class Skydive:
             if history and (a.target or "").lower() == "done":
                 return True
             raise Stopped(f"the model did nothing ({a.target or 'noop'})")
-        px = norm_to_px(a.x, a.y, bgr.shape[1], bgr.shape[0], ox, oy) if a.x is not None and a.y is not None else None
+        px = norm_to_px(a.x, a.y, shot["w"], shot["h"], ox, oy) if a.x is not None and a.y is not None else None
         name = ""
         if px:
             if root_at(*px) != self.win.hwnd:
@@ -497,11 +623,20 @@ class Skydive:
         desc = {"click": f"click '{a.target}'", "double_click": f"double-click '{a.target}'",
                 "scroll": f"scroll {'down' if (a.scroll or 0) > 0 else 'up'}", "type": f"type '{a.text}'",
                 "key": f"press {'+'.join(a.keys or [])}"}[a.action]
+        if px and a.action in ("click", "double_click"):  # stale check: never click an old position
+            latest = self.agent.capture.latest()
+            diff = patch_mean_diff(frame, latest, *px, self.agent.s.roi_px)
+            now_name = (await self.agent.executor.call(self.agent.executor.control_info, *px)).get("name") or ""
+            step.update(area_diff=round(diff, 2), control_now=now_name)
+            if skydive.is_stale(diff, self.agent.s.roi_max_mean_diff, name, now_name):
+                step["what"] = f"stale: {desc}"
+                return "STALE"
         self.panel.set(state="acting", action=desc)
         before = self.agent.capture.latest()
         er = await asyncio.shield(self.agent.executor.call(self._input, a, px))
         if er:
             raise Stopped(er)
+        r["executed"] = True
         step.update(what=desc, ms_from_shot=round((now_ns() - t_shot) / 1e6))
         history.append(desc)
         changed = False
@@ -545,7 +680,39 @@ class Skydive:
         return None
 
 
+async def plan_call(planner, jpeg: bytes, instruction: str, tr: dict, hedge_ms: int):
+    """One model call; with --hedge, the engine's hedged call (a duplicate after hedge_ms, both counted)."""
+    if hedge_ms:
+        return await planner.plan_hedged(jpeg, instruction, tr, hedge_ms)
+    return await planner.plan(jpeg, instruction, tr)
+
+
 # ---------- session ----------
+
+def synth(sentence: str, pause_ms: int = 350) -> tuple[Path, float]:
+    """Synthetic speech (Moonshine TTS, practice voice, never a benchmark voice) for --speak, with
+    the benchmark's pause before 'no' / 'sorry' / 'actually'. Returns (wav, speech end in s)."""
+    import make_bench_audio as mba  # bench/ is on sys.path (try_live.py)
+    from mark_speech_end import write_wav
+    out = ROOT / ".skydive" / "speech" / f"{mba.slug(sentence)}_{pause_ms}.wav"
+    meta = out.with_suffix(".json")
+    if out.exists() and meta.exists():
+        return out, json.loads(meta.read_text(encoding="utf-8"))["end_s"]
+    import numpy as np
+    from moonshine_voice.tts import TextToSpeech
+    voice, lang = mba.VOICES["practice"]
+    tts = TextToSpeech().language(lang).voice(voice)
+    tts.load()
+    segs, sr = [], None
+    for part in mba.parts(sentence):
+        samples, sr = tts.synthesize(part)
+        segs.append(np.asarray(samples, np.float32))
+    audio, end_s = mba.assemble(segs, sr, pause_ms if len(segs) > 1 else 0)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    write_wav(out, np.clip(audio, -1, 1) * 32767, sr)
+    meta.write_text(json.dumps({"text": sentence, "end_s": end_s, "voice": voice}), encoding="utf-8")
+    return out, end_s
+
 
 def used_today(path: Path = LEDGER) -> int:
     if not path.exists():
@@ -575,15 +742,37 @@ async def run(a, ledger_add) -> None:
         panel.set(state="listening", requests=sky._req())
         print(f"Skydive ready ({limit} requests allowed). Panel excluded from capture: {panel.excluded}. "
               "Stop: say 'stop', press Escape or move the mouse. Emergency: Ctrl+Alt+X.", flush=True)
-        if a.say:
-            for cmd in a.say:
+        sky.hedge = a.hedge
+        hint: dict = {"end_ns": None}  # --speak: the speech end of the file being replayed
+
+        async def consume() -> None:
+            while True:
+                ev: TranscriptEvent = await agent._q.get()
+                if a.speak:
+                    end = hint["end_ns"]
+                else:  # microphone: last loud audio block before this event (estimate)
+                    end = getattr(agent.listener, "last_voice_ns", 0) or None
+                    end = end if end and end <= ev.t_ns else None
+                await sky.on_event(ev, end if ev.final else None)
+        consumer = asyncio.create_task(consume())
+        if a.say or a.speak:
+            for i, cmd in enumerate(a.speak or a.say):
                 if agent.estop.check():
                     break
                 pause = re.fullmatch(r"wait (\d+(?:\.\d+)?)", cmd.strip())
                 if pause:  # test pacing only, never sent to the agent
                     await asyncio.sleep(float(pause.group(1)))
                     continue
-                await sky.handle(cmd, now_ns())
+                if a.speak:  # synthetic speech through the real speech recogniser
+                    wav, end_s = synth(cmd)
+                    info = agent.listener.replay_wav(wav)
+                    while not info.t0_ns:
+                        await asyncio.sleep(0.005)
+                    hint["end_ns"] = info.t0_ns + int(end_s * 1e9)
+                    await asyncio.to_thread(info.done.wait, 30)
+                    await asyncio.sleep(0.3)
+                else:
+                    await sky.on_event(TranscriptEvent(-1 - i, 0, cmd, True, now_ns()))
                 if a.gap:
                     await asyncio.sleep(a.gap)
                 elif sky.task:
@@ -594,12 +783,8 @@ async def run(a, ledger_add) -> None:
         else:
             agent.listener.start_mic(a.device)
             while not agent.estop.check():
-                try:
-                    ev: TranscriptEvent = await asyncio.wait_for(agent._q.get(), timeout=0.1)
-                except asyncio.TimeoutError:
-                    continue
-                if ev.final and ev.text.strip():
-                    await sky.handle(ev.text, ev.t_ns)
+                await asyncio.sleep(0.1)
+        consumer.cancel()
         if agent.estop.check():
             print(f"EMERGENCY STOP: {agent.estop.reason}")
     finally:

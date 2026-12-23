@@ -95,3 +95,75 @@ def test_a_click_without_a_target_label_is_refused():
     assert check_step(act(target=""), "click equals").code == "UNCLEAR_TARGET"
     assert check_step(act("double_click", target=" "), "open it").code == "UNCLEAR_TARGET"
     assert check_step(act("scroll", target="", scroll=3), "scroll down").ok  # scrolling needs no label
+
+
+# ---- round 2: noise, corrections, early start, stale check, local controls, hedge ----
+
+def test_1_only_real_commands_count_chatter_and_lyrics_do_nothing():
+    from cua.skydive import is_command
+    for s in ("Play the first video.", "please scroll down", "Search YouTube for jazz", "open notepad",
+              "click the second video", "pause", "mute"):
+        assert is_command(s), s
+    for s in ("I really love this song.", "Yeah, okay.", "oh baby baby", "", "Thanks for watching.",
+              "and then she said play it again and we all laughed about it for a really long time"):
+        assert not is_command(s), s
+
+
+def test_2_corrections_use_the_continuation_rule_and_keep_only_what_was_meant():
+    from cua.skydive import decide_final, resolve_correction
+    steps, rest = split_local(resolve_correction("Search YouTube for jazz, no, lo-fi music."))
+    assert steps[0].url.endswith("search_query=lo-fi+music") and rest == ""
+    assert resolve_correction("open YouTube, no, open Google") == "open Google"
+    # split by speech recognition: the second part joins the first if nothing was executed yet
+    assert decide_final("Search YouTube for jazz.", 0, False, "No, lo-fi music.", int(0.5e9)) == \
+        ("join", "Search YouTube for jazz, No, lo-fi music.")
+    assert decide_final("Search YouTube for jazz.", 0, True, "No, lo-fi music.", int(0.5e9))[0] == "ignore"
+    assert decide_final("Search YouTube for jazz.", 0, False, "No, lo-fi music.", int(3e9))[0] == "ignore"
+    assert decide_final(None, 0, False, "I love this song", 0)[0] == "ignore"
+    assert decide_final(None, 0, False, "Scroll down.", 0) == ("new", "Scroll down.")
+    assert decide_final("Play the first video.", 0, True, "Stop.", int(0.5e9)) == ("stop", "Stop.")
+
+
+def test_3_early_start_only_for_a_clear_single_model_command():
+    from cua.skydive import can_start_early
+    assert can_start_early("Play the first video", n_started=0, have_window=True)
+    assert not can_start_early("Play the first video", n_started=2, have_window=True)   # max 2
+    assert not can_start_early("Play the first video", n_started=0, have_window=False)
+    for s in ("Search YouTube for jazz", "pause", "scroll down", "click red, no", "I love this",
+              "click the search box and type cats", "stop"):
+        assert not can_start_early(s, n_started=0, have_window=True), s
+
+
+def test_4_stale_target_area_or_control_means_ask_again():
+    from cua.skydive import is_stale
+    assert not is_stale(2.0, 12.0, "Lofi beats", "Lofi beats")
+    assert is_stale(30.0, 12.0, "Lofi beats", "Lofi beats")       # the area changed
+    assert is_stale(2.0, 12.0, "Lofi beats", "Jazz piano")       # a different control is there now
+    assert not is_stale(2.0, 12.0, "", "")                       # no name known: the area check decides
+
+
+def test_5_fast_local_youtube_controls_without_the_model():
+    from cua.skydive import local_control
+    assert local_control("Scroll down.", youtube=False) == ("scroll", 5)
+    assert local_control("scroll up please", youtube=False) == ("scroll", -5)
+    assert local_control("Pause.", youtube=True) == ("key", "k") == local_control("play", youtube=True)
+    assert local_control("Mute.", youtube=True) == ("key", "m")
+    assert local_control("full screen", youtube=True) == ("key", "f")
+    assert local_control("pause", youtube=False) is None            # keys only on YouTube
+    assert local_control("play the first video", youtube=True) is None
+
+
+def test_6_hedge_uses_the_existing_hedged_call():
+    import asyncio
+    from cua.skydive_run import plan_call
+    calls = []
+
+    class P:
+        async def plan(self, *a):
+            calls.append("plan")
+
+        async def plan_hedged(self, jpeg, instr, tr, after_ms):
+            calls.append(("hedged", after_ms))
+    asyncio.run(plan_call(P(), b"j", "i", {}, 0))
+    asyncio.run(plan_call(P(), b"j", "i", {}, 1000))
+    assert calls == ["plan", ("hedged", 1000)]

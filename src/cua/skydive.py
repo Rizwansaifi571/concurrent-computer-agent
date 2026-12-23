@@ -69,6 +69,8 @@ def split_local(instruction: str) -> tuple[list[LocalStep], str]:
             if not m or where not in SEARCH:
                 break
             q = m.group(2).strip(" ,")
+            if text.has_correction(q):  # 'jazz, no, lo-fi music' -> 'lo-fi music'
+                q = text.after_last_correction(q).strip(" ,.")
             if steps and steps[-1].app == "browser" and steps[-1].url == SITES.get(where):
                 steps.pop()  # 'open YouTube, search for X' = one navigation to the results page
             site = where
@@ -112,3 +114,88 @@ def check_step(action: ModelAction, goal: str, control_name: str = "", confirmed
         if hit:
             return Verdict(False, "NEEDS_CONFIRM", f"'{hit}' needs a spoken 'confirm'")
     return Verdict(True)
+
+
+# ---- what may start a task (noise filter), corrections, early start, local controls ----
+
+VERBS = {"open", "search", "play", "pause", "resume", "unpause", "click", "tap", "press", "hit", "scroll",
+         "type", "select", "choose", "watch", "mute", "unmute", "go", "show", "skip", "full", "fullscreen",
+         "enter", "find", "double"}
+LEAD = {"please", "can", "could", "you", "now", "ok", "okay", "hey", "so", "um", "uh", "just", "then"}
+MAX_WORDS = 12   # longer utterances are chatter, lyrics or video audio, not a command
+MAX_EARLY = 2    # early (speculative) model calls per command
+
+
+def is_command(s: str) -> bool:
+    """Only a short utterance that starts with a command verb (after 'please', 'ok', ...), or a
+    stop or confirm, may start a task. Anything else is ignored and sends nothing."""
+    w = text.words(s)
+    if not w or len(w) > MAX_WORDS:
+        return False
+    if text.is_spoken_stop(s) or text.is_confirm(s):
+        return True
+    i = 0
+    while i < len(w) and w[i] in LEAD:
+        i += 1
+    return i < len(w) and w[i] in VERBS
+
+
+def resolve_correction(s: str) -> str:
+    """'open YouTube, no, open Google' -> 'open Google'. If what follows the last correction is not
+    a whole command, keep everything: the query or the model applies the correction."""
+    if text.has_correction(s):
+        tail = text.after_last_correction(s).strip(" ,.")
+        if is_command(tail):
+            return tail
+    return s
+
+
+def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bool,
+                 new_text: str, new_start_ns: int) -> tuple[str, Optional[str]]:
+    """The main engine's continuation rule for a final transcript: stop | join | new | ignore.
+    A correction that starts within CONT_WINDOW_S of the previous final joins it, but only if
+    nothing of the previous command was executed yet."""
+    if text.is_spoken_stop(new_text):
+        return "stop", new_text
+    if prev_text and text.is_continuation(new_text) and new_start_ns - prev_final_ns <= text.CONT_WINDOW_S * 1e9:
+        return ("ignore", None) if prev_executed else ("join", text.join_continuation(prev_text, new_text))
+    return ("new", new_text) if is_command(new_text) else ("ignore", None)
+
+
+_DROP = {"please", "now", "the", "it", "video", "a", "bit", "little", "again", "this"}
+
+
+def local_control(goal: str, youtube: bool) -> Optional[tuple[str, object]]:
+    """Fast controls without the model: scroll in any allowed window; YouTube player keys."""
+    p = " ".join(t for t in text.words(goal) if t not in _DROP)
+    if p == "scroll down":
+        return "scroll", 5
+    if p == "scroll up":
+        return "scroll", -5
+    if not youtube:
+        return None
+    if p in ("pause", "play", "resume", "unpause"):
+        return "key", "k"
+    if p in ("mute", "unmute"):
+        return "key", "m"
+    if p in ("full screen", "fullscreen", "go full screen", "exit full screen"):
+        return "key", "f"
+    return None
+
+
+def can_start_early(partial: str, n_started: int, have_window: bool) -> bool:
+    """Start the screenshot and model call while the user is still speaking? Only for a clear,
+    single model command (not local, not a correction, stop, confirm or multi-step)."""
+    if n_started >= MAX_EARLY or not have_window or not is_command(partial):
+        return False
+    if text.is_spoken_stop(partial) or text.is_confirm(partial) or text.has_correction(partial):
+        return False
+    steps, goal = split_local(partial)
+    if steps or not goal or is_multi_step(goal) or local_control(goal, youtube=True):
+        return False
+    return len(text.words(goal)) >= 2
+
+
+def is_stale(area_diff: float, max_diff: float, name_then: str, name_now: str) -> bool:
+    """Right before a click: the target area changed, or a different control is under the point."""
+    return area_diff > max_diff or bool(name_then and name_now != name_then)

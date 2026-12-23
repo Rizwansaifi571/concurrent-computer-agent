@@ -194,6 +194,9 @@ if __name__ == "__main__":
     p.add_argument("--device", type=int, default=None, help="input device index (record_wav.py --list)")
     p.add_argument("--skydive", action="store_true", help="real apps: YouTube, Google, browser, Calculator, Notepad")
     p.add_argument("--say", action="append", default=[], help="skydive: a command instead of the microphone (repeatable)")
+    p.add_argument("--speak", action="append", default=[],
+                   help="skydive: synthetic speech through the speech recogniser instead of the microphone (repeatable)")
+    p.add_argument("--hedge", type=int, default=0, metavar="MS", help="skydive: duplicate a slow model call after MS")
     p.add_argument("--gap", type=float, default=0, help="skydive --say: seconds between commands (0 = wait for each)")
     try:
         asyncio.run(main(p.parse_args()))

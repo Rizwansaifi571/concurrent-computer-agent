@@ -131,13 +131,17 @@ class SpeechListener:
                                 device=device, callback=lambda d, n, t, s: q.put(d[:, 0].copy())):
                 while not self._stop.is_set():
                     try:
-                        stream.add_audio(q.get(timeout=0.1).tolist(), 16000)
+                        block = q.get(timeout=0.1)
                     except queue.Empty:
-                        pass
+                        continue
+                    if float(np.sqrt(np.mean(block ** 2))) > 0.01:  # speech-end estimate (Skydive timing)
+                        self.last_voice_ns = time.perf_counter_ns()
+                    stream.add_audio(block.tolist(), 16000)
             stream.stop()
             stream.close()
 
         self._stop.clear()
+        self.last_voice_ns = 0
         self._thread = threading.Thread(target=run, daemon=True, name="asr-mic")
         self._thread.start()
 
