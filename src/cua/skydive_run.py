@@ -17,6 +17,7 @@ import datetime as dt
 import json
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -416,7 +417,7 @@ class Skydive:
 
     async def ready_window(self) -> None:
         """Pause while another window is in front; never capture or act then."""
-        t = time.monotonic()
+        t, logged = time.monotonic(), False
         while True:
             vis = self.win.visible()
             if not vis.ok:
@@ -424,11 +425,16 @@ class Skydive:
             if is_elevated(self.win.pid):
                 raise Stopped("the window runs elevated: refused")
             if winapi.foreground_hwnd() == self.win.hwnd and not covered(self.win):
+                if logged:
+                    self.log.emit("skydive_resumed", app=self.app, paused_ms=round((time.monotonic() - t) * 1000))
                 self.panel.set(state="working")
                 return
             if time.monotonic() - t > 20:
                 raise Stopped(f"another window stayed in front of {self.app} for 20 s")
             self.panel.set(state=f"paused: another window is in front of {self.app}")
+            if not logged:
+                self.log.emit("skydive_paused", app=self.app)
+                logged = True
             await asyncio.sleep(0.2)
 
     async def model_step(self, goal: str, history: list[str], confirmed: bool, r: dict, multi: bool) -> bool:
@@ -553,6 +559,10 @@ async def run(a, ledger_add) -> None:
             for cmd in a.say:
                 if agent.estop.check():
                     break
+                pause = re.fullmatch(r"wait (\d+(?:\.\d+)?)", cmd.strip())
+                if pause:  # test pacing only, never sent to the agent
+                    await asyncio.sleep(float(pause.group(1)))
+                    continue
                 await sky.handle(cmd, now_ns())
                 if a.gap:
                     await asyncio.sleep(a.gap)
