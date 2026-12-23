@@ -522,3 +522,117 @@ def test_r4_9_the_main_player_button_wins_over_other_play_buttons():
     assert player_button(["Play", "Pause (k)", "Play"]) == "Pause (k)"   # YouTube: the player has '(k)'
     assert player_button(["Play", "Pause"]) == "Pause"                   # YouTube Music: a Pause means playing
     assert player_button(["Play"]) == "Play" and player_button(["Shuffle"]) is None
+
+
+# ---------- round 5: better hearing ----------
+
+def test_r5_1_gemini_returns_heard_first_and_is_told_the_transcript_is_only_a_hint():
+    from cua.skydive import INTENT_SYSTEM, Intent
+    assert list(Intent.model_json_schema()["properties"])[0] == "heard"
+    p = INTENT_SYSTEM.lower()
+    assert "only a hint" in p and "often wrong" in p
+    for ex in ("105", "125", "inews", "ai news", "bought high", "baat hai"):
+        assert ex in p, ex
+
+
+def test_r5_2_important_words_always_go_to_gemini_with_the_audio_the_rest_stays_instant():
+    from cua.skydive import needs_ears, quick
+    for say in ("Open Calculator and calculate 125 x 48", "Search Google for the latest AI news",
+                "Open Notepad and type Hello Sky Dive", "Create a folder named SkyDive on Desktop",
+                "Open Foobar Studio"):
+        assert needs_ears(quick(say)), say
+    for say in ("Open Google Chrome", "Set volume to 40%", "Open VS Code", "Switch to Chrome", "Minimise all windows",
+                "Open Windows Settings", "Open YouTube Music", "Open Calculator", "Open GitHub and navigate to my repositories"):
+        assert not needs_ears(quick(say)), say
+
+
+def test_r5_3_heard_is_read_from_the_stream_before_the_steps():
+    from cua.skydive import partial_heard
+    assert partial_heard('{"heard": "calculate 125 x \\"48\\"", "kind": "pl') == 'calculate 125 x "48"'
+    assert partial_heard('{"heard": "calcul') is None
+
+
+HEARD_PLAN = ['{"heard":"open notepad and type hello sky dive","kind":"plan","say":"Writing",',
+              '"steps":[{"op":"write","text":"Hello Sky Dive"}]}']
+
+
+def test_r5_4_the_typed_text_check_uses_heard_when_the_transcript_differs(tmp_path):
+    from cua.events import EventLog
+    from cua.skydive import vet
+    from cua.skydive_run import IntentCall
+
+    async def go():
+        p, _ = _fake_planner(tmp_path, HEARD_PLAN)
+        call = IntentCall(p, "open notepad and type halo scuba", b"RIFFwav", "", EventLog(tmp_path / "e.jsonl", "t"))
+        st = await call.q.get()
+        return call, st
+    call, st = asyncio.run(go())
+    assert call.heard == "open notepad and type hello sky dive"
+    assert not vet(st, "open notepad and type halo scuba")[0] and vet(st, call.heard)[0]
+
+
+def test_r5_5_close_to_exactly_one_fixed_command_runs_it_never_for_close_or_create():
+    from cua.skydive import fuzzy_command
+    assert fuzzy_command("Open Google Crome.") == "open google chrome"
+    assert fuzzy_command("swich to krome") == "switch to chrome"
+    assert fuzzy_command("minimize all window") == "minimise all windows"
+    assert fuzzy_command("close the calculater") is None          # never guess a close
+    assert fuzzy_command("take a screen shot") is None            # creates a file: never guessed
+    assert fuzzy_command("create a folder named sky dive") is None
+    assert fuzzy_command("open the door and dance") is None
+    assert fuzzy_command("open crome", fixed=("open chrome", "open chromes")) is None   # two close: ask Gemini
+
+
+def test_r5_6_a_spoken_correction_redoes_the_last_command_even_after_it_acted():
+    from cua.skydive import decide_final, redo_text
+    for new in ("No, I said 125.", "Wrong, I meant AI news.", "Not that, play lo-fi music."):
+        kind, said = decide_final("Calculate 105 times 48.", 0, True, new, int(1e9))
+        assert kind == "redo", new
+        kind, said = decide_final("Calculate 105 times 48.", 0, True, new, int(60e9))  # long after, too
+        assert kind == "redo", new
+    assert redo_text("Calculate 105 times 48.", "No, I said 125.") == "Calculate 105 times 48. Correction: I said 125"
+    assert redo_text("Search Google for the latest iNews.", "wrong, I meant AI news") \
+        == "Search Google for the latest iNews. Correction: I meant AI news"
+    assert redo_text("Play kya bought high", "not that, play lo-fi music") == "play lo-fi music"
+    assert decide_final("Calculate 105 times 48.", 0, True, "No.", int(1e9))[0] == "ignore"  # nothing to redo with
+
+
+def test_r5_7_checklist_ticks_compare_with_the_checklist_itself():
+    from cua.skydive import PlanStep as P, checklist_mismatch
+    assert checklist_mismatch(6, P(op="calculate", expression="125*48")) is None
+    assert checklist_mismatch(6, P(op="calculate", expression="105*48"))
+    assert checklist_mismatch(7, P(op="search", site="Google", query="latest AI news")) is None
+    assert checklist_mismatch(7, P(op="search", site="Google", query="latest artificial intelligence news")) is None
+    assert checklist_mismatch(7, P(op="search", site="Google", query="latest iNews"))
+    assert checklist_mismatch(7, P(op="open_site", site="https://www.google.com/search?q=latest+iNews"))
+    assert checklist_mismatch(4, P(op="write", text="hello, skydive!")) is None
+    assert checklist_mismatch(4, P(op="write", text="Hello Sky Drive"))
+    assert checklist_mismatch(0, P(op="open_app", app="browser")) is None
+
+
+def test_r5_8_a_wrong_result_never_ticks_but_a_later_right_try_does(tmp_path):
+    from cua.events import EventLog
+    from cua.skydive_run import Skydive
+    sky = Skydive.__new__(Skydive)
+    sky.items, sky.checklist, sky.log = [""] * 15, False, EventLog(tmp_path / "e.jsonl", "t")
+    sky.tick(6, "wrong", "Calculator shows 5040, checklist needs 6000")
+    assert sky.items[6] == "wrong"
+    sky.tick(6, "ok", "")
+    assert sky.items[6] == "ok"
+
+
+def test_r5_9_save_audio_writes_the_clip_and_what_was_heard(tmp_path):
+    import json
+    from cua.skydive_run import save_clip
+    save_clip(tmp_path, b"RIFFwav", {"said": "calculate 105 x 48", "heard": "calculate 125 x 48", "status": "DONE"})
+    wavs = list(tmp_path.glob("*.wav"))
+    assert len(wavs) == 1 and wavs[0].read_bytes() == b"RIFFwav"
+    row = json.loads((tmp_path / "heard.jsonl").read_text(encoding="utf-8"))
+    assert row["file"] == wavs[0].name and row["heard"] == "calculate 125 x 48"
+    save_clip(tmp_path, None, {"said": "typed"})          # no audio: nothing saved
+    assert len(list(tmp_path.glob("*.wav"))) == 1
+
+
+def test_r5_10_todays_limit_is_170():
+    from cua.skydive_run import DAY_CAP
+    assert DAY_CAP == 170

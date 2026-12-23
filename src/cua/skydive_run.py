@@ -49,10 +49,10 @@ CHROME_PATHS = [Path(os.environ.get(v, d)) / "Google" / "Chrome" / "Application"
 BROWSER_EXE = next((p for p in CHROME_PATHS if p.exists()), None)  # Chrome if installed, else Edge (below)
 PROFILE = ROOT / ".skydive" / ("chrome-profile" if BROWSER_EXE else "edge-profile")  # agent's own, signed out
 LEDGER = ROOT / "bench" / "results" / "requests_skydive.jsonl"
-DAY_CAP = 140
+DAY_CAP = 170
 NOTEPAD_GAP_S = 0.04  # between typed characters in Notepad (10 ms still dropped and repeated letters)
 INTENT_TIMEOUT_S = 8.0
-SPEECH_VOICE = ("zipvoice_indian_male", "en-us")  # Moonshine TTS, Indian English
+SPEECH_VOICES = {"male": ("zipvoice_indian_male", "en-us"), "female": ("zipvoice_indian_female", "en-us")}  # Moonshine TTS
 EARLY_STABLE_S = 0.15  # an early start needs the partial text unchanged this long
 SKY_SYSTEM = (
     "You operate one allowed application window on a Windows PC for a user who speaks commands. "
@@ -361,7 +361,7 @@ class Panel:
 
     def __init__(self, checklist: bool = False):
         self.q: queue.Queue = queue.Queue()
-        self.state = {"heard": "", "state": "starting", "action": "", "time": "", "mode": "", "requests": "",
+        self.state = {"heard": "", "said": "", "state": "starting", "action": "", "time": "", "mode": "", "requests": "",
                       "items": [""] * len(skydive.CHECKLIST) if checklist else None}
         self.hwnd = 0
         self.excluded = False
@@ -377,7 +377,7 @@ class Panel:
         root = tk.Tk()
         root.overrideredirect(True)
         root.attributes("-topmost", True)
-        w, h = (460, 128) if self.state["items"] is None else (520, 150 + 19 * len(skydive.CHECKLIST))
+        w, h = (460, 148) if self.state["items"] is None else (520, 170 + 19 * len(skydive.CHECKLIST))
         root.geometry(f"{w}x{h}+{root.winfo_screenwidth() - w - 12}+{root.winfo_screenheight() - h - 60}")
         lbl = tk.Label(root, justify="left", anchor="nw", font=("Segoe UI", 10), bg="#14161a", fg="#e8e8e8",
                        padx=10, pady=8, wraplength=w - 20)
@@ -398,7 +398,7 @@ class Panel:
             except queue.Empty:
                 pass
             s = self.state
-            body = (f"Skydive   [{s['state']}]\nHeard: {s['heard']}\nAction: {s['action']}\n"
+            body = (f"Skydive   [{s['state']}]\nHeard: {s['heard']}\n" + (f"{s['said']}\n" if s["said"] else "") + f"Action: {s['action']}\n"
                     f"Time: {s['time']}   {s['mode']}   Requests: {s['requests']}")
             if s["items"] is not None:
                 ok = sum(m == "ok" for m in s["items"])
@@ -512,6 +512,7 @@ class IntentCall:
         self.q: asyncio.Queue = asyncio.Queue()
         self.kind: Optional[str] = None
         self.say = ""
+        self.heard: Optional[str] = None  # Gemini's own hearing of the audio (before the steps)
         self.error: Optional[str] = None
         self.early = early
         self.n = 0
@@ -561,11 +562,13 @@ class IntentCall:
         async for chunk in stream:
             if chunk.text:
                 parts.append(chunk.text)
+                if self.heard is None:
+                    self.heard = skydive.partial_heard("".join(parts))
                 self._emit(skydive.complete_steps("".join(parts)))
         raw = "".join(parts)
         try:
             it = skydive.Intent.model_validate_json(raw)
-            self.kind, self.say = it.kind, it.say
+            self.kind, self.say, self.heard = it.kind, it.say, it.heard or self.heard
             self._emit([st.model_dump() for st in it.steps])
         except ValueError as e:
             self.error = self.error or "SCHEMA_INVALID"
@@ -721,7 +724,7 @@ class Skydive:
         if self.task and not self.task.done():
             self._stop(f"replaced by: {said!r}")
             await asyncio.gather(self.task, return_exceptions=True)
-        self.panel.set(heard=said, action="", time="", mode="")
+        self.panel.set(heard=said, said="", action="", time="", mode="")
         if skydive.is_stop(said):
             ran = bool(self.results) and self.results[-1].get("status") == "STOPPED"
             self.panel.set(state="stopped everything" if ran else "stopped (nothing was running)")
@@ -781,6 +784,8 @@ class Skydive:
         if qs and len(qs) == 1 and qs[0].op == "open_app" and not skydive.OWN_APPS.get(
                 skydive._key(qs[0].app).removeprefix("the ").strip()) and checklist_safe_open(self, qs[0].app) is None:
             qs = None  # no such Start menu app: maybe misheard ('Notepad End Type'); the planner decides
+        if qs and skydive.needs_ears(qs):
+            qs = None  # numbers, queries, typed text, names: Gemini hears the audio first
         if qs:  # a clear single command: run at once, no model
             for st in qs:
                 ok, why = skydive.vet(st, s)
@@ -792,6 +797,8 @@ class Skydive:
         if why:
             raise Stopped(why)
         inst = None if early else skydive.instant(s)
+        if inst and inst[0] == "open" and any(st.url and ("search" in st.url or "results?" in st.url) for st in inst[1]):
+            inst = None  # a search query: Gemini hears it
         if inst:  # instant local commands: no model
             kind, arg = inst
             if kind == "open":
@@ -824,11 +831,12 @@ class Skydive:
                     if held is not None:
                         r["held_ms"] = (r.get("held_ms") or 0) + held
                     r["first_step_ms"] = round((now_ns() - t0) / 1e6)
-                ok, why = skydive.vet(st, said)
+                heard = self._heard(call, said, r)
+                ok, why = skydive.vet(st, heard)
                 if not ok:
                     r["steps"].append({"what": f"refused {st.op}", "step": st.model_dump(exclude_none=True)})
                     raise Stopped(why)
-                await self.step(st, said, r, confirmed, t0)
+                await self.step(st, heard, r, confirmed, t0)
         finally:
             call.cancel()
             r.update(plan_kind=call.kind, plan_say=call.say, plan_error=call.error, plan_ms=call.done_ms,
@@ -844,6 +852,19 @@ class Skydive:
             return {"status": "NOT_A_COMMAND", "reason": call.say or "I didn't take that as a command"}
         self.panel.set(action=call.say)
         return {"status": "DONE", "reason": call.say}
+
+    def _heard(self, call: IntentCall, said: str, r: dict) -> str:
+        """What the typed-text check and the step use: Gemini's 'heard' when it differs from the
+        transcript (for a correction: the earlier command plus what Gemini heard of the correction)."""
+        h = (call.heard or "").strip()
+        if not h or text.words(h) == text.words(said):
+            return said
+        if r.get("heard") != h:
+            r["heard"] = h
+            self.log.emit("skydive_heard_differs", transcript=said, heard=h)
+        shown = f"{r['redo_of']}. Correction: {h}" if r.get("redo_of") else h
+        self.panel.set(said=f"You said: {h}")
+        return shown
 
     async def step(self, st: skydive.PlanStep, said: str, r: dict, confirmed: bool, t0: int, label: str = "") -> None:
         """Run one planned step. Only the click step uses the screen model, and only to choose where."""
@@ -1411,12 +1432,12 @@ async def plan_call(planner, jpeg: bytes, instruction: str, tr: dict, hedge_ms: 
 
 # ---------- session ----------
 
-def synth(sentence: str, pause_ms: int = 350) -> tuple[Path, float]:
+def synth(sentence: str, pause_ms: int = 350, voice: str = "male") -> tuple[Path, float]:
     """Synthetic speech (Moonshine TTS, Indian English voice, never a benchmark voice) for --speak, with
     the benchmark's pause before 'no' / 'sorry' / 'actually'. Returns (wav, speech end in s)."""
     import make_bench_audio as mba  # bench/ is on sys.path (try_live.py)
     from mark_speech_end import write_wav
-    voice, lang = SPEECH_VOICE
+    voice, lang = SPEECH_VOICES[voice]
     out = ROOT / ".skydive" / "speech" / f"{mba.slug(sentence)}_{pause_ms}_{voice}.wav"
     meta = out.with_suffix(".json")
     if out.exists() and meta.exists():

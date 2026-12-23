@@ -250,6 +250,7 @@ class PlanStep(BaseModel):
 
 class Intent(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    heard: str = Field(default="", max_length=200, description="the exact words in the audio, written first")
     kind: Literal["plan", "not_a_command", "needs_login"]
     say: str = Field(max_length=160, description="one short plain sentence for the user")
     steps: list[PlanStep] = Field(default_factory=list, max_length=MAX_ACTIONS)
@@ -276,7 +277,14 @@ INTENT_SYSTEM = (
     "first video by itself: never put open_site or search before it. calculate opens Calculator and write "
     "opens a new Notepad file by themselves. Never invent words to write or search for: keep the user's "
     "words, fixing only words that were clearly misheard. Hindi words in song names are normal (e.g. "
-    "'kya baat hai')."
+    "'kya baat hai'). "
+    "First write heard = the exact words the user says in the audio (numbers as digits), before anything "
+    "else; then plan from heard. The TRANSCRIPT is only a hint and is often wrong, above all for numbers, "
+    "names and song titles: when heard and the transcript differ, use heard. Examples of transcript "
+    "mistakes: '105' when the user said '125'; 'iNews' when the user said 'AI news'; 'bought high' when "
+    "the user said 'Baat Hai' (as in 'Kya Baat Hai'). Without audio, heard = the transcript. If the "
+    "transcript has 'Correction:' after a command that already ran, plan that whole command again with "
+    "the correction applied."
 )
 
 OPEN_SITES = {  # about 20 well-known sites that need no login
@@ -634,3 +642,30 @@ def player_button(names: list[str]) -> Optional[str]:
     cands = [n for n in names if re.fullmatch(r"(Pause|Play)( \(k\))?", n)]
     return next((n for n in cands if n.endswith("(k)")), None) or next((n for n in cands if n == "Pause"), None) \
         or (cands[0] if cands else None)
+
+
+# ---------- round 5: better hearing ----------
+
+EAR_OPS = {"calculate", "search", "play_youtube", "write", "create_folder"}
+KNOWN_APPS = set(OWN_APPS) | {"vs code", "vscode", "visual studio code", "code", "file explorer", "explorer", "word",
+                              "excel", "powerpoint", "snipping tool", "camera", "photos", "clock", "calendar"}
+_HEARD = re.compile(r'"heard"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def needs_ears(steps: Optional[list[PlanStep]]) -> bool:
+    """Steps whose words matter (numbers, queries, typed text, names, unknown apps): Gemini must
+    hear the audio itself, the transcript is not enough."""
+    for st in steps or []:
+        if st.op in EAR_OPS:
+            return True
+        if st.op == "open_app" and _key(st.app).removeprefix("the ").strip() not in KNOWN_APPS:
+            return True
+        if st.op == "open_site" and any((st.site or "").startswith(u.split("{")[0]) for u in SITE_SEARCH.values()):
+            return True
+    return False
+
+
+def partial_heard(buf: str) -> Optional[str]:
+    """The 'heard' field of a partly streamed intent, once it is complete."""
+    m = _HEARD.search(buf)
+    return json.loads(f'"{m.group(1)}"') if m else None
