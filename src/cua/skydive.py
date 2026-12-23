@@ -669,3 +669,35 @@ def partial_heard(buf: str) -> Optional[str]:
     """The 'heard' field of a partly streamed intent, once it is complete."""
     m = _HEARD.search(buf)
     return json.loads(f'"{m.group(1)}"') if m else None
+
+
+# Fixed commands a misheard sentence may snap to. Nothing that closes or creates something
+# (close_window, Notepad's new file, folders, screenshots) and nothing with words that matter.
+FIXED = ("open google chrome", "open chrome", "open youtube music", "open youtube", "open google", "open calculator",
+         "open vs code", "switch to chrome", "minimise all windows", "open windows settings",
+         "open github and navigate to my repositories")
+FUZZY_MIN, SOUND_MIN = 0.85, 0.9  # spelling, sound ("open github" must not become "open youtube")
+_NO_GUESS = re.compile(r"^(?:please )?(?:close|quit|exit|create|make|take|write|type|save|delete|new)\b")
+
+
+def sound_key(s: str) -> str:
+    """A rough sound spelling: c/k/q -> k, ph -> f, z -> s, no h, no vowels after a word's first
+    letter, no doubled letters. 'swich to krome' and 'switch to chrome' come out the same."""
+    out = []
+    for w in text.words(s):
+        w = w.replace("ph", "f").replace("h", "").replace("q", "k").replace("c", "k").replace("z", "s")
+        w = (w[:1] + re.sub(r"[aeiouy]", "", w[1:])) if w else w
+        out.append(re.sub(r"(.)\1+", r"\1", w))
+    return " ".join(out)
+
+
+def fuzzy_command(s: str, fixed: tuple[str, ...] = FIXED) -> Optional[str]:
+    """The one fixed command this text is very close to in spelling or sound, else None (none, or
+    two or more close: the planner decides). Never a guess for closing or creating something."""
+    n = " ".join(text.words(s))
+    if not n or _NO_GUESS.match(n):
+        return None
+    k = sound_key(n)
+    close = [f for f in fixed if SequenceMatcher(None, n, f).ratio() >= FUZZY_MIN
+             or SequenceMatcher(None, k, sound_key(f)).ratio() >= SOUND_MIN]
+    return close[0] if len(close) == 1 else None

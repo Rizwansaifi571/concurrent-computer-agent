@@ -781,6 +781,11 @@ class Skydive:
             held = await hold_for_words(self._undecided, max_s=2.0)
             r["held_ms"] = (r.get("held_ms") or 0) + 700 + (held or 0)
         qs = None if early else skydive.quick(s, self.github_user)
+        fz = None if early or qs else skydive.fuzzy_command(s)
+        if fz:  # very close to exactly one fixed command (misheard): run that one
+            qs, r["fuzzy"] = skydive.quick(fz, self.github_user), fz
+            self.log.emit("skydive_fuzzy", said=s, command=fz)
+            self.panel.set(said=f"You said: {fz}")
         if qs and len(qs) == 1 and qs[0].op == "open_app" and not skydive.OWN_APPS.get(
                 skydive._key(qs[0].app).removeprefix("the ").strip()) and checklist_safe_open(self, qs[0].app) is None:
             qs = None  # no such Start menu app: maybe misheard ('Notepad End Type'); the planner decides
