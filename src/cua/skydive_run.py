@@ -214,13 +214,13 @@ def first_video(hwnd: int, timeout_s: float = 8.0, min_w: int = 200) -> Optional
             continue
         found = []
         for i in range(arr.Length):
-            c = auto.Control.CreateControlFromElement(arr.GetElement(i))
-            name = (c.Name or "").strip()
-            try:
+            try:  # an element can go away while we read it (COMError): skip it
+                c = auto.Control.CreateControlFromElement(arr.GetElement(i))
+                name = (c.Name or "").strip()
                 url = c.GetValuePattern().Value if c.GetPattern(auto.PatternId.ValuePattern) else ""
-            except Exception:  # an element that went away while we read it
+                r = c.BoundingRectangle
+            except (comtypes_error, ValueError, AttributeError):
                 continue
-            r = c.BoundingRectangle
             if ("/watch?v=" in url and "/shorts/" not in url and "googleadservices" not in url and name
                     and not name.lower().startswith(("mix", "sponsored")) and r.right - r.left > min_w):
                 found.append(("pp=" not in url, name, (r.left, r.top, r.right, r.bottom), url))
@@ -268,13 +268,16 @@ def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
         return None
     found = None
     for i in range(arr.Length):
-        c = auto.Control.CreateControlFromElement(arr.GetElement(i))
-        n = (c.Name or "").strip()
-        if re.match(r"(Pause|Play)( \(k\))?$", n):
-            if press and n.startswith(press):
-                c.GetInvokePattern().Invoke()
-                return press
-            found = found or n
+        try:
+            c = auto.Control.CreateControlFromElement(arr.GetElement(i))
+            n = (c.Name or "").strip()
+            if re.match(r"(Pause|Play)( \(k\))?$", n):
+                if press and n.startswith(press):
+                    c.GetInvokePattern().Invoke()
+                    return press
+                found = found or n
+        except (comtypes_error, AttributeError):  # gone while we read it
+            continue
     return found
 
 
@@ -751,7 +754,8 @@ class Skydive:
         except Stopped as e:
             r.update(status="FAILED", reason=str(e))
         except Exception as e:  # never lose a command silently
-            r.update(status="FAILED", reason=f"internal error: {e!r}"[:200])
+            import traceback
+            r.update(status="FAILED", reason=f"internal error: {e!r}"[:200], trace=traceback.format_exc()[-1500:])
         finally:
             self.watch.disarm()
         r["total_ms"] = round((now_ns() - t0) / 1e6)  # from the end of speech (or the typed command)
