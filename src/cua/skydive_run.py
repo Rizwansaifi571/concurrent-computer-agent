@@ -30,6 +30,7 @@ import httpx2
 import psutil
 import uiautomation as auto
 import uiautomation.uiautomation as uia_core
+from _ctypes import COMError as comtypes_error
 from google.genai import errors, types
 
 from . import skydive, text, winapi
@@ -49,6 +50,7 @@ BROWSER_EXE = next((p for p in CHROME_PATHS if p.exists()), None)  # Chrome if i
 PROFILE = ROOT / ".skydive" / ("chrome-profile" if BROWSER_EXE else "edge-profile")  # agent's own, signed out
 LEDGER = ROOT / "bench" / "results" / "requests_skydive.jsonl"
 DAY_CAP = 140
+NOTEPAD_GAP_S = 0.04  # between typed characters in Notepad (10 ms still dropped and repeated letters)
 INTENT_TIMEOUT_S = 8.0
 SPEECH_VOICE = ("zipvoice_indian_male", "en-us")  # Moonshine TTS, Indian English
 EARLY_STABLE_S = 0.15  # an early start needs the partial text unchanged this long
@@ -204,7 +206,12 @@ def first_video(hwnd: int, timeout_s: float = 8.0, min_w: int = 200) -> Optional
         auto.PropertyId.ControlTypeProperty, auto.ControlType.HyperlinkControl)
     end = time.monotonic() + timeout_s
     while root and time.monotonic() < end:
-        arr = root.Element.FindAll(4, cond)  # TreeScope_Descendants; the first call builds Edge's tree
+        try:
+            arr = root.Element.FindAll(4, cond)  # TreeScope_Descendants; the first call builds the tree
+        except comtypes_error as e:  # a busy page can refuse a query: try again
+            print(f"UIA query refused ({e.hresult}), retrying", flush=True)
+            time.sleep(0.3)
+            continue
         found = []
         for i in range(arr.Length):
             c = auto.Control.CreateControlFromElement(arr.GetElement(i))
@@ -255,7 +262,10 @@ def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
     root = auto.ControlFromHandle(hwnd)
     cond = uia_core._AutomationClient.instance().IUIAutomation.CreatePropertyCondition(
         auto.PropertyId.ControlTypeProperty, auto.ControlType.ButtonControl)
-    arr = root.Element.FindAll(4, cond)
+    try:
+        arr = root.Element.FindAll(4, cond)
+    except comtypes_error:
+        return None
     found = None
     for i in range(arr.Length):
         c = auto.Control.CreateControlFromElement(arr.GetElement(i))
@@ -680,7 +690,7 @@ class Skydive:
         """What the planner is told about the screen: only the kind of window, never its content."""
         if self.win is None or not winapi.is_window(self.win.hwnd):
             return ""
-        if self.app == "browser":
+        if self.app == LABEL["browser"]:
             t = window_title(self.win.hwnd)
             return "the agent's browser showing " + ("YouTube" if "YouTube" in t else "Google" if "Google" in t else "a web page")
         return f"the agent's {self.app}"
@@ -688,7 +698,7 @@ class Skydive:
     def _local(self, s: str) -> Optional[tuple]:
         if self.win is None or not winapi.is_window(self.win.hwnd):
             return None
-        return skydive.local_control(s, youtube=self.app == "browser" and "YouTube" in window_title(self.win.hwnd))
+        return skydive.local_control(s, youtube=self.app == LABEL["browser"] and "YouTube" in window_title(self.win.hwnd))
 
     def _undecided(self) -> bool:
         """New speech started after the running command's final and has no words yet, starts like a
@@ -1119,10 +1129,12 @@ class Skydive:
         await self.ready_window()
         if not await self.agent.executor.call(notepad_selected, self.win.hwnd, self.note.name):
             raise Stopped("my own Notepad tab is not the selected one: I won't type in another tab")
-        er = await asyncio.shield(self.agent.executor.call(
-            self._input, ModelAction(action="type", text=words, target="Notepad", conf=1.0), None))
-        if er:
-            raise Stopped(er)
+        for ch in words:  # one at a time: a burst into Notepad turned 'Hello world' into 'Hello ddddd'
+            er = await asyncio.shield(self.agent.executor.call(
+                self._input, ModelAction(action="type", text=ch, target="Notepad", conf=1.0), None))
+            if er:
+                raise Stopped(er)
+            await asyncio.sleep(NOTEPAD_GAP_S)
 
     async def open(self, st: skydive.LocalStep, settle: bool = True) -> None:
         if st.app != "browser" and self.wins.get(st.app) and winapi.is_window(self.wins[st.app].hwnd):

@@ -482,3 +482,36 @@ def test_r4_6_live_run1_splits_and_mishearings():
     assert decide_final("Open Calculator and", 0, False, "and calculate.", int(0.5e9))[0] == "join"
     assert decide_final("Create a folder.", 0, False, "named Skydive on desktop.", int(0.5e9))[0] == "join"
     assert quick("Create a folder, named Skydive on desktop.")[0].name == "Skydive"
+
+
+def test_r4_7_notepad_text_is_typed_one_character_at_a_time(monkeypatch):
+    """Live: one SendInput burst into Windows 11 Notepad turned 'Hello world' into 'Hello ddddd'."""
+    from types import SimpleNamespace
+    from cua import skydive_run as sr
+    sky = sr.Skydive.__new__(sr.Skydive)
+    typed = []
+
+    async def call(fn, *a):
+        if getattr(fn, "__func__", None) is sr.Skydive._input:
+            typed.append(a[0].text)
+            return None
+        return True  # notepad_selected: our own tab is in front
+    sky.agent = SimpleNamespace(executor=SimpleNamespace(call=call))
+    sky.wins, sky.note, sky.win = {"notepad": SimpleNamespace(hwnd=1)}, SimpleNamespace(name="f.txt"), SimpleNamespace(hwnd=1)
+    monkeypatch.setattr(sr.winapi, "is_window", lambda h: True)
+
+    async def nothing(*a, **k):
+        return None
+    sky._ensure = sky.ready_window = nothing
+    asyncio.run(sky.write("Hello, Sky Dive", {}))
+    assert typed == list("Hello, Sky Dive")
+
+
+def test_r4_8_the_browser_label_is_chrome_but_youtube_controls_still_work(monkeypatch):
+    from types import SimpleNamespace
+    from cua import skydive_run as sr
+    sky = sr.Skydive.__new__(sr.Skydive)
+    sky.win, sky.app = SimpleNamespace(hwnd=1), sr.LABEL["browser"]
+    monkeypatch.setattr(sr.winapi, "is_window", lambda h: True)
+    monkeypatch.setattr(sr, "window_title", lambda h: "Kya Baat Hai - YouTube Music - Google Chrome")
+    assert sky._local("Post a song") == ("key", "k") and "YouTube" in sky._window_kind()
