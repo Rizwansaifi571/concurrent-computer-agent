@@ -1428,16 +1428,20 @@ class Skydive:
                         if after.startswith("Play" if want == "Pause" else "Pause"):
                             ok = True
                             break
-                    r["executed"] = True
-                    r["steps"].append({"what": f"{want.lower()} (player button)", "mode": "local",
-                                       "check": "ok" if ok else "failed"})
-                    if want == "Pause":
-                        r["item"] = 2
-                        self.tick(2, "ok" if ok else "failed", "button now says Play")
-                    if not ok:
-                        raise Stopped("the player did not change")
-                    self.playing = want == "Play"
-                    return
+                    if not ok:  # a late reaction counts too: never press k on top of it
+                        late = await self.agent.executor.call(media_button, self.win.hwnd) or ""
+                        ok = late.startswith("Play" if want == "Pause" else "Pause")
+                    if ok:
+                        r["executed"] = True
+                        r["steps"].append({"what": f"{want.lower()} (player button)", "mode": "local", "check": "ok"})
+                        if want == "Pause":
+                            r["item"] = 2
+                            self.tick(2, "ok", "button now says Play")
+                        self.playing = want == "Play"
+                        return
+                    # just after a video starts the button may not react: the player's own key once, then check
+                    self.log.emit("skydive_player_button_ignored", want=want, before=now, after=after)
+                    r["player_fallback"] = f"button ignored ({now!r} -> {after!r}): pressed k"
             if arg in ("k", "m", "f"):
                 focused = await self.agent.executor.call(lambda: getattr(auto.GetFocusedControl(), "ControlTypeName", ""))
                 if focused == "EditControl":
@@ -1453,6 +1457,17 @@ class Skydive:
             raise Stopped(er)
         r["executed"] = True
         r["steps"].append({"what": desc, "mode": "local"})
+        want = skydive.player_want(goal) if arg == "k" else None
+        if want:  # check the player did what was said
+            for _ in range(15):
+                await asyncio.sleep(0.15)
+                b = await self.agent.executor.call(media_button, self.win.hwnd) or ""
+                if b.startswith("Play" if want == "Pause" else "Pause"):
+                    self.playing = want == "Play"
+                    r["steps"][-1]["check"] = "ok"
+                    return
+            if b:
+                raise Stopped(f"the player did not {want.lower()}")
 
     async def _shot_and_plan(self, goal: str, history: list[str], tr: dict) -> dict:
         """Screenshot of the allowed window only, then one model call (hedged with --hedge)."""
