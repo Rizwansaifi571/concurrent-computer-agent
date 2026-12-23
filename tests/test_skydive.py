@@ -119,8 +119,10 @@ def test_2_corrections_use_the_continuation_rule_and_keep_only_what_was_meant():
     # split by speech recognition: the second part joins the first if nothing was executed yet
     assert decide_final("Search YouTube for jazz.", 0, False, "No, lo-fi music.", int(0.5e9)) == \
         ("join", "Search YouTube for jazz, No, lo-fi music.")
-    assert decide_final("Search YouTube for jazz.", 0, True, "No, lo-fi music.", int(0.5e9))[0] == "ignore"
-    assert decide_final("Search YouTube for jazz.", 0, False, "No, lo-fi music.", int(3e9))[0] == "ignore"
+    # round 5: after it acted, or later, a correction redoes the last command with it (it was ignored before)
+    assert decide_final("Search YouTube for jazz.", 0, True, "No, lo-fi music.", int(0.5e9)) == \
+        ("redo", "Search YouTube for jazz. Correction: lo-fi music")
+    assert decide_final("Search YouTube for jazz.", 0, False, "No, lo-fi music.", int(3e9))[0] == "redo"
     assert decide_final(None, 0, False, "I love this song", 0)[0] == "ignore"
     assert decide_final(None, 0, False, "Scroll down.", 0) == ("new", "Scroll down.")
     assert decide_final("Play the first video.", 0, True, "Stop.", int(0.5e9)) == ("stop", "Stop.")

@@ -178,6 +178,8 @@ def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bo
         return "stop", new_text
     new_text = split_correction_start(new_text)
     soon = bool(prev_text) and new_start_ns - prev_final_ns <= text.CONT_WINDOW_S * 1e9
+    if prev_text and redo_tail(new_text) and (prev_executed or not soon):
+        return "redo", redo_text(prev_text, new_text)  # 'No, I said 125' after it acted: do it again, corrected
     starts_and = text.words(new_text)[:1] in (["and"], ["then"], ["also"])
     if soon and (text.is_continuation(new_text) or starts_and or not worth_asking(new_text)):
         # a correction, or the rest of a command split by a pause ('Calculate 5.' + 'multiplied by 6.')
@@ -701,3 +703,23 @@ def fuzzy_command(s: str, fixed: tuple[str, ...] = FIXED) -> Optional[str]:
     close = [f for f in fixed if SequenceMatcher(None, n, f).ratio() >= FUZZY_MIN
              or SequenceMatcher(None, k, sound_key(f)).ratio() >= SOUND_MIN]
     return close[0] if len(close) == 1 else None
+
+
+
+_REDO = re.compile(r"^\s*(?:no|nope|wrong|not that|sorry|actually)\b[\s,.!:;-]*(.*)$", re.I | re.S)
+
+
+def redo_tail(s: str) -> Optional[str]:
+    """'No, I said 125' / 'wrong, I meant AI news' / 'not that, play ...' -> what follows, else None."""
+    m = _REDO.match(s or "")
+    tail = m.group(1).strip(" ,.!?") if m else ""
+    return tail if 0 < len(text.words(tail)) <= MAX_WORDS else None  # long = lyrics or chatter
+
+
+def redo_text(prev: str, new: str) -> str:
+    """The last command again with the spoken correction: a whole new command as it is, otherwise
+    the previous command plus 'Correction: ...' for the planner to apply."""
+    tail = redo_tail(new) or ""
+    if is_command(tail):
+        return tail
+    return f"{prev.strip().rstrip('.!?')}. Correction: {tail}"

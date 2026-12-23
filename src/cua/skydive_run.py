@@ -661,8 +661,11 @@ class Skydive:
             self._cancel_early(u)
         start = prev["start_ns"] if kind == "join" and prev and prev.get("start_ns") else u["start_ns"]
         audio = None if ev.utt_id < 0 else self.agent.listener.clip_wav(start - int(0.6e9), ev.t_ns)
+        redo_of = prev["text"] if kind == "redo" and prev and "Correction:" in said else None
+        if kind == "redo":
+            self.panel.set(said=f"You said: {ev.text}")
         await self.handle(said, speech_end_ns or ev.t_ns, early=early, final_ns=ev.t_ns, joined=kind == "join",
-                          sent0=u["sent0"], audio=audio, start_ns=start)
+                          sent0=u["sent0"], audio=audio, start_ns=start, redo_of=redo_of)
 
     def _maybe_early(self, u: dict, partial: str) -> None:
         if u["final"]:
@@ -719,12 +722,12 @@ class Skydive:
 
     async def handle(self, said: str, t0: int, early: Optional[IntentCall] = None, final_ns: Optional[int] = None,
                      joined: bool = False, sent0: Optional[int] = None, audio: Optional[bytes] = None,
-                     start_ns: Optional[int] = None) -> None:
+                     start_ns: Optional[int] = None, redo_of: Optional[str] = None) -> None:
         """A command: it replaces whatever is running, at once."""
         if self.task and not self.task.done():
             self._stop(f"replaced by: {said!r}")
             await asyncio.gather(self.task, return_exceptions=True)
-        self.panel.set(heard=said, said="", action="", time="", mode="")
+        self.panel.set(heard=said, action="", time="", mode="", **({} if redo_of else {"said": ""}))
         if skydive.is_stop(said):
             ran = bool(self.results) and self.results[-1].get("status") == "STOPPED"
             self.panel.set(state="stopped everything" if ran else "stopped (nothing was running)")
@@ -740,7 +743,9 @@ class Skydive:
         self.stop_reason = None
         r = {"said": said, "t0_ns": t0, "final_ns": final_ns, "joined": joined, "steps": [],
              "requests_before": self.agent.planner.sent if sent0 is None else sent0}  # early calls count too
-        self.prev = {"text": said, "final_ns": final_ns or now_ns(), "r": r, "start_ns": start_ns}
+        if redo_of:
+            r["redo_of"] = redo_of
+        self.prev = {"text": redo_of or said, "final_ns": final_ns or now_ns(), "r": r, "start_ns": start_ns}
         self.task = asyncio.create_task(self._run(said, t0, confirmed, r, early, audio))
 
     async def _run(self, said: str, t0: int, confirmed: bool, r: dict, early: Optional[IntentCall] = None,
