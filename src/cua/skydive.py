@@ -464,3 +464,8 @@ def instant(s: str) -> Optional[tuple[str, object]]:
     if m:
         return "close", OWN_APPS[m.group(1)]
     return None
+
+
+def notepad_is_new(tabs: list[str]) -> bool:
+    """Only a Notepad with one new, unmodified tab may be typed into (never the user's text)."""
+    return len(tabs) == 1 and tabs[0].strip().lower().endswith("unmodified.")

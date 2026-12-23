@@ -381,3 +381,11 @@ def test_r3_12_no_early_start_on_short_partials():
     for p in ("Open the door.", "Open the YouTube.", "Open my Gmail", "Play romantic song."):
         assert not sounds_complete(p), p
     assert sounds_complete("Play romantic song on YouTube.")
+
+
+def test_r3_13_notepad_must_be_one_new_unmodified_tab():
+    """Live: Windows 11 Notepad reopened the text the agent typed last time as one 'Modified' tab."""
+    from cua.skydive import notepad_is_new
+    assert notepad_is_new(["Untitled. Unmodified."])
+    assert not notepad_is_new(["Hello world. Modified."])
+    assert not notepad_is_new(["Untitled. Unmodified.", "notes.txt. Unmodified."]) and not notepad_is_new([])

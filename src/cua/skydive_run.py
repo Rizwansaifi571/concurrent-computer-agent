@@ -871,9 +871,11 @@ class Skydive:
             await asyncio.sleep(0.1)
         if st.app == "notepad":
             tabs = await self.agent.executor.call(notepad_tabs, hwnd)
-            if len(tabs) > 1:
+            if not skydive.notepad_is_new(tabs):
                 self.win = None
-                raise Stopped(f"Notepad restored {len(tabs)} tabs: I won't look at or change your notes")
+                self.wins.pop("notepad", None)
+                raise Stopped("Notepad reopened earlier text, so it is not a new file: I won't type into it "
+                              "(I never save or discard; close that tab yourself)")
         if st.app == "browser" and settle:
             await asyncio.sleep(1.0)  # let the page draw before any screenshot
 
