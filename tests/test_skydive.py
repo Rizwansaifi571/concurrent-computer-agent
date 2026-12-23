@@ -515,3 +515,10 @@ def test_r4_8_the_browser_label_is_chrome_but_youtube_controls_still_work(monkey
     monkeypatch.setattr(sr.winapi, "is_window", lambda h: True)
     monkeypatch.setattr(sr, "window_title", lambda h: "Kya Baat Hai - YouTube Music - Google Chrome")
     assert sky._local("Post a song") == ("key", "k") and "YouTube" in sky._window_kind()
+
+
+def test_r4_9_the_main_player_button_wins_over_other_play_buttons():
+    from cua.skydive import player_button
+    assert player_button(["Play", "Pause (k)", "Play"]) == "Pause (k)"   # YouTube: the player has '(k)'
+    assert player_button(["Play", "Pause"]) == "Pause"                   # YouTube Music: a Pause means playing
+    assert player_button(["Play"]) == "Play" and player_button(["Shuffle"]) is None

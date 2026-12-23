@@ -266,19 +266,17 @@ def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
         arr = root.Element.FindAll(4, cond)
     except comtypes_error:
         return None
-    found = None
+    buttons = []
     for i in range(arr.Length):
         try:
             c = auto.Control.CreateControlFromElement(arr.GetElement(i))
-            n = (c.Name or "").strip()
-            if re.match(r"(Pause|Play)( \(k\))?$", n):
-                if press and n.startswith(press):
-                    c.GetInvokePattern().Invoke()
-                    return press
-                found = found or n
+            buttons.append(((c.Name or "").strip(), c))
         except (comtypes_error, AttributeError):  # gone while we read it
             continue
-    return found
+    main = skydive.player_button([n for n, _ in buttons])
+    if press and main and main.startswith(press):
+        next(c for n, c in buttons if n == main).GetInvokePattern().Invoke()
+    return main
 
 
 def system_volume(level: Optional[float] = None) -> float:
@@ -880,7 +878,8 @@ class Skydive:
         elif op == "search":
             await self.open(skydive.LocalStep("browser", skydive.search_url(st.site, st.query), label))
         elif op == "play_youtube":
-            await self.play_youtube(st.query or "popular music", rec, music="music" in (st.site or "").lower())
+            await self.play_youtube(st.query or "popular music", rec,
+                                    music="music" in (st.site or "").lower() or "youtube music" in said.lower())
         elif op == "calculate":
             await self.calculate(st.expression, rec)
         elif op == "write":
@@ -1076,7 +1075,7 @@ class Skydive:
             if hit and await self._click_video(hit, rec):
                 for _ in range(40):
                     await asyncio.sleep(0.15)
-                    if await self.agent.executor.call(media_button, self.win.hwnd) == "Pause":
+                    if (await self.agent.executor.call(media_button, self.win.hwnd) or "").startswith("Pause"):
                         rec["site"] = "YouTube Music"
                         return
             rec["fallback"] = "YouTube Music did not play signed out: normal YouTube"
@@ -1220,9 +1219,13 @@ class Skydive:
                 if now:
                     want = "Pause" if now.startswith("Pause") else "Play"
                     await self.agent.executor.call(media_button, self.win.hwnd, want)
-                    await asyncio.sleep(0.4)
-                    after = await self.agent.executor.call(media_button, self.win.hwnd) or ""
-                    ok = after.startswith("Play" if want == "Pause" else "Pause")
+                    ok = False
+                    for _ in range(10):  # the button's name changes when the player has reacted
+                        await asyncio.sleep(0.15)
+                        after = await self.agent.executor.call(media_button, self.win.hwnd) or ""
+                        if after.startswith("Play" if want == "Pause" else "Pause"):
+                            ok = True
+                            break
                     r["executed"] = True
                     r["steps"].append({"what": f"{want.lower()} (player button)", "mode": "local",
                                        "check": "ok" if ok else "failed"})
