@@ -1084,6 +1084,15 @@ class Skydive:
             if self.agent.estop.check() or self.stop_reason:
                 raise Stopped(self.stop_reason or "emergency stop")
             await self.agent.executor.call(winapi.press_keys, ["win"])  # Start menu: no window needed
+        elif op == "close_window" and st.app == "this":
+            w = self.win if self.win and winapi.is_window(self.win.hwnd) else None
+            own = next((k for k, v in self.wins.items() if w and v.hwnd == w.hwnd), None)
+            if own:
+                await self.close(own, rec)
+            elif w and w.hwnd in self.opened:
+                rec["check"] = await self.close_named(self.opened[w.hwnd], said, confirmed)
+            else:
+                raise Stopped("the window I last used is not one I opened (or is gone): say its name")
         elif op == "close_window" and not self._own(st.app):
             rec["check"] = await self.close_named(st.app, said, confirmed)
         elif op == "open_folder":

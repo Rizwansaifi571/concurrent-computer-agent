@@ -682,6 +682,8 @@ def quick(s: str, github_user: Optional[str] = None) -> Optional[list[PlanStep]]
     m = re.fullmatch(r"open my ([a-z0-9][a-z0-9 ._-]{1,40}?)(?: file| document| doc)?", n)
     if m and not _is_app_or_site(m.group(1)):
         return [P(op="open_file", query=m.group(1))]
+    if re.fullmatch(r"close (?:the|this|that|current|my) (?:window|app)", n):
+        return [P(op="close_window", app="this")]
     m = re.fullmatch(r"close (?:the |my |this )?([a-z0-9][a-z0-9 .+-]{1,40}?)(?: window| app)?", n)
     if m and not re.search(r"\b(?:and|then|tabs?)\b", m.group(1)):
         return [P(op="close_window", app=m.group(1))]

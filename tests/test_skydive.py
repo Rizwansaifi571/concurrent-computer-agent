@@ -842,3 +842,9 @@ def test_r7_10_my_browser_refuses_banking_and_never_screenshots(tmp_path):
     assert not vet(P(op="open_site", site="HDFC NetBanking"), "x", full=True, mine=True)[0]
     assert vet(P(op="open_site", site="Gmail"), "x", full=True, mine=True)[0]
     assert vet(P(op="open_site", site="Gmail"), "x", mine=True)[0]     # logged in: no login refusal
+
+
+def test_r7_11_close_the_window_means_the_current_one():
+    from cua.skydive import quick
+    for s in ("Close the window", "close this window", "close the app"):
+        assert [(x.op, x.app) for x in quick(s)] == [("close_window", "this")], s
