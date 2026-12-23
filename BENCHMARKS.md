@@ -76,6 +76,19 @@ The system prompt line "If the user names more than one control, they mean the L
 (speech recognition may mishear 'no' as 'know')" was added after a synthetic test failed on
 "click the red, no, the blue button" (CHALLENGES.md #18). Same for both architectures.
 
+### Pilot (not part of the results)
+
+Two short pilots checked the harness on voice v1 before the code was frozen. Their trials are
+kept in `bench/results/pilot-1.jsonl` and `pilot-2.jsonl` and never enter the benchmark.
+- pilot-1 (12 trials): 11 judged correct. d01 sequential was refused as WINDOW_OBSTRUCTED
+  (cause not found, CHALLENGES.md #26), so its confirm d02 failed too. It also found two logging
+  bugs, fixed with tests before freezing (CHALLENGES.md #25).
+- pilot-2 (6 trials, after the fixes): 5 judged correct. m01 concurrent failed with TIMEOUT: after
+  the button moved, the re-plan call got no answer within the 6 s limit.
+- Gemini answer times (G) in the pilots were often 2-6 s, so most of the end-to-end time was
+  spent waiting for the model, not in our code. This is why the run starts only after the probe
+  check below.
+
 ## Method
 
 To be completed before the run: probe rule, run rules, limitations.
