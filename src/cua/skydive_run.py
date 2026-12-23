@@ -402,8 +402,8 @@ class Panel:
                     f"Time: {s['time']}   {s['mode']}   Requests: {s['requests']}")
             if s["items"] is not None:
                 ok = sum(m == "ok" for m in s["items"])
-                marks = {"ok": "[x]", "unchecked": "[~]", "failed": "[!]"}
-                notes = {"unchecked": " - done, not checked", "failed": " - failed"}
+                marks = {"ok": "[x]", "unchecked": "[~]", "failed": "[!]", "wrong": "[!]"}
+                notes = {"unchecked": " - done, not checked", "failed": " - failed", "wrong": " - wrong result"}
                 body += f"\n\nChecklist: {ok}/{len(s['items'])} completed\n" + "\n".join(
                     f"{marks.get(m, '[ ]')} {i + 1}. {t}{notes.get(m, '')}"
                     for i, (t, m) in enumerate(zip(skydive.CHECKLIST, s["items"])))
@@ -929,6 +929,9 @@ class Skydive:
         r["steps"].insert(n, rec)
         if "check" not in rec:
             rec["check"] = await self.verify(st, rec)
+        wrong = skydive.checklist_mismatch(item, st) if self.checklist and item is not None else None
+        if wrong and rec["check"][0] != "failed":
+            rec["check"] = ("wrong", wrong)  # done, but not what the checklist asks: no tick
         if item is not None:
             self.tick(item, *rec["check"])
         self.panel.set(time=f"{(now_ns() - t0) / 1e9:.2f} s", action=f"{label} (done)"

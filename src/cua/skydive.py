@@ -723,3 +723,22 @@ def redo_text(prev: str, new: str) -> str:
     if is_command(tail):
         return tail
     return f"{prev.strip().rstrip('.!?')}. Correction: {tail}"
+
+
+def checklist_mismatch(item: int, st: PlanStep) -> Optional[str]:
+    """Does this step do what the checklist item itself says? None = yes (or nothing to compare),
+    else why not: item 5 types 'Hello Sky Dive', item 7 gives 6000, item 8 searches AI news."""
+    if item == 4 and st.op == "write":
+        if re.sub(r"[^a-z0-9]", "", (st.text or "").lower()) != "helloskydive":
+            return f"typed {st.text!r}, the checklist says 'Hello Sky Dive'"
+    elif item == 6 and st.op == "calculate":
+        v = calc_value(st.expression or "")
+        if v != "6000":
+            return f"{st.expression} = {v}, the checklist needs 6000"
+    elif item == 7:
+        from urllib.parse import parse_qs, urlparse
+        q = st.query if st.op == "search" else " ".join(parse_qs(urlparse(st.site or "").query).get("q", []))
+        w = text.words(q or "")
+        if "ai" not in w and "artificial intelligence" not in " ".join(w):
+            return f"searched {q!r}, the checklist says AI news"
+    return None
