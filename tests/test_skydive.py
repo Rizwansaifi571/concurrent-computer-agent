@@ -635,9 +635,9 @@ def test_r5_9_save_audio_writes_the_clip_and_what_was_heard(tmp_path):
     assert len(list(tmp_path.glob("*.wav"))) == 1
 
 
-def test_r5_10_todays_limit_is_170():
+def test_r5_10_todays_limit_is_200():
     from cua.skydive_run import DAY_CAP
-    assert DAY_CAP == 170
+    assert DAY_CAP == 200
 
 
 def test_r5_11_skydive_hears_with_medium_and_the_command_keyterms_main_engine_unchanged():
@@ -719,3 +719,12 @@ def test_r6_8_close_a_window_the_agent_did_not_open_needs_confirm():
 def test_r6_9_known_folders_only():
     from cua.skydive import FOLDERS
     assert set(FOLDERS) == {"desktop", "documents", "downloads", "pictures"}
+
+
+def test_r6_10_every_op_has_a_panel_label():
+    import inspect
+    from cua.skydive import OPS
+    from cua.skydive_run import Skydive
+    src = inspect.getsource(Skydive.step)
+    for op in OPS:
+        assert f'"{op}":' in src, op

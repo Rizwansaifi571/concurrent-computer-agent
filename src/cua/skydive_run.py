@@ -51,7 +51,7 @@ BROWSER_EXE = next((p for p in CHROME_PATHS if p.exists()), None)  # Chrome if i
 PROFILE = ROOT / ".skydive" / ("chrome-profile" if BROWSER_EXE else "edge-profile")  # agent's own, signed out
 EDGE_PROFILE = ROOT / ".skydive" / "edge-profile"  # 'open Edge': Edge with its own agent profile
 LEDGER = ROOT / "bench" / "results" / "requests_skydive.jsonl"
-DAY_CAP = 170
+DAY_CAP = 200
 SPEECH_ARCH = "medium"  # Skydive only: fewer wrong words than small for +78 ms (bench/skydive_asr_compare.py)
 NOTEPAD_GAP_S = 0.04  # between typed characters in Notepad (10 ms still dropped and repeated letters)
 INTENT_TIMEOUT_S = 8.0
@@ -944,8 +944,9 @@ class Skydive:
                           "click": f"click '{st.target}'", "scroll": f"scroll {st.direction}", "key": f"press {st.key}",
                           "close_window": f"close {st.app}", "set_volume": f"set volume to {st.level}%",
                           "create_folder": f"create folder '{st.name}' on the Desktop", "switch_to": f"switch to {st.app}",
-                          "screenshot": "take a screenshot to the Desktop", "minimise_all": "minimise all windows",
-                          "open_settings": "open Windows Settings"}[op]
+                          "screenshot": "take a screenshot " + (f"of {st.app} " if st.app else "") + "to the Desktop", "minimise_all": "minimise all windows",
+                          "open_settings": "open Windows Settings", "close_tabs": f"close the '{st.query}' tabs",
+                          "open_folder": f"open the {st.name} folder"}[op]
         self.panel.set(state="working", action=label, mode="model (where to click)" if op == "click" else "local")
         n = len(r["steps"])
         rec = {"what": label, "op": op, "mode": "model" if op == "click" else "local"}
