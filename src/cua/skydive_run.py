@@ -444,7 +444,7 @@ class Watch(threading.Thread):
                 if user32.GetAsyncKeyState(0x1B) & 0x8000:
                     reason = "Escape pressed"
                 elif abs(x - ex[0]) > 6 or abs(y - ex[1]) > 6:
-                    reason = f"you moved the mouse ({ex[0]},{ex[1]} -> {x},{y})"
+                    reason, self.moved = "you moved the mouse", (ex, (x, y))  # positions kept for the log
             if reason:
                 self.active = False
                 self.on_stop(reason)
@@ -736,6 +736,8 @@ class Skydive:
             r.update(await self._task(said, t0, confirmed, r, early, audio))
         except asyncio.CancelledError:
             r.update(status="STOPPED", reason=self.stop_reason or "cancelled")
+            if "mouse" in (self.stop_reason or ""):
+                r["mouse_moved"] = getattr(self.watch, "moved", None)
         except Stopped as e:
             r.update(status="FAILED", reason=str(e))
         except Exception as e:  # never lose a command silently
