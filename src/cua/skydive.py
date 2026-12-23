@@ -182,7 +182,7 @@ def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bo
     return ("new", new_text) if worth_asking(new_text) else ("ignore", None)
 
 
-_DROP = {"please", "now", "the", "it", "video", "a", "bit", "little", "again", "this"}
+_DROP = {"please", "now", "the", "it", "video", "a", "bit", "little", "again", "this", "song", "music"}
 
 
 def local_control(goal: str, youtube: bool) -> Optional[tuple[str, object]]:
@@ -224,7 +224,7 @@ def is_stale(area_diff: float, max_diff: float, name_then: str, name_now: str) -
 # ---------- round 3: natural speech -> a plan of fixed steps (the planner never sees the screen) ----------
 
 OPS = ("open_app", "open_site", "search", "play_youtube", "calculate", "write", "click", "scroll", "key",
-       "close_window")
+       "close_window", "set_volume", "create_folder", "switch_to", "screenshot", "minimise_all", "open_settings")
 
 
 class PlanStep(BaseModel):
@@ -238,6 +238,8 @@ class PlanStep(BaseModel):
     target: Optional[str] = Field(default=None, max_length=80)
     direction: Optional[Literal["up", "down"]] = None
     key: Optional[str] = Field(default=None, max_length=20)
+    level: Optional[int] = Field(default=None, ge=0, le=100)
+    name: Optional[str] = Field(default=None, max_length=60)
 
 
 class Intent(BaseModel):
@@ -261,7 +263,9 @@ INTENT_SYSTEM = (
     "search(site, query); play_youtube(query: what to play; if no song, artist or genre is named, "
     "'popular music'); calculate(expression: only digits, + - * / ( ) and ., e.g. '5*6'); write(text: the "
     "exact words the user asked to write); click(target: the visible label to click in the open window); "
-    "scroll(direction: 'up' or 'down'); key(key: e.g. 'enter', 'space', 'k'); close_window(app: "
+    "scroll(direction: 'up' or 'down'); key(key: e.g. 'enter', 'space', 'k'); set_volume(level: 0-100); "
+    "create_folder(name: a folder on the Desktop); switch_to(app); screenshot; minimise_all; open_settings "
+    "(opens Windows Settings only); close_window(app: "
     "'Calculator', 'Notepad', 'Paint' or 'browser'). play_youtube opens YouTube, searches and starts the "
     "first video by itself: never put open_site or search before it. calculate opens Calculator and write "
     "opens a new Notepad file by themselves. Never invent words to write or search for: keep the user's "
@@ -271,7 +275,7 @@ INTENT_SYSTEM = (
 
 OPEN_SITES = {  # about 20 well-known sites that need no login
     "youtube": "https://www.youtube.com/", "google": "https://www.google.com/",
-    "wikipedia": "https://en.wikipedia.org/", "github": "https://github.com/",
+    "youtube music": "https://music.youtube.com/", "wikipedia": "https://en.wikipedia.org/", "github": "https://github.com/",
     "stack overflow": "https://stackoverflow.com/", "stackoverflow": "https://stackoverflow.com/",
     "reddit": "https://www.reddit.com/", "amazon": "https://www.amazon.in/", "flipkart": "https://www.flipkart.com/",
     "bing": "https://www.bing.com/", "duckduckgo": "https://duckduckgo.com/",
@@ -302,7 +306,7 @@ APP_DENY = re.compile(r"terminal|powershell|command prompt|\bcmd\b|\bwsl\b|ubunt
 OWN_APPS = {"calculator": "calculator", "calc": "calculator", "notepad": "notepad", "paint": "paint",
             "mspaint": "paint", "ms paint": "paint", "browser": "browser", "edge": "browser",
             "microsoft edge": "browser", "the browser": "browser", "web browser": "browser",
-            "youtube": "browser", "google": "browser"}
+            "youtube": "browser", "google": "browser", "chrome": "browser", "google chrome": "browser"}
 INTENT_WORDS = VERBS | {"calculate", "compute", "write", "close", "launch", "start", "quit", "exit",
                         "multiply", "add", "subtract", "divide", "put", "note", "jot", "listen", "need", "want"}
 INTENT_NAMES = {"youtube", "google", "calculator", "notepad", "paint", "browser", "edge", "gmail",
@@ -372,7 +376,7 @@ def worth_asking(s: str) -> bool:
     w = text.words(s)
     if not w or len(w) > 16:
         return False
-    if is_command(s):
+    if is_command(s) or quick(s) is not None:
         return True
     i = 0
     while i < len(w) and w[i] in LEAD | {"i", "to", "would", "like", "lets", "let", "me", "and", "also"}:
@@ -418,6 +422,12 @@ def vet(step: PlanStep, transcript: str) -> tuple[bool, str]:
         return False, f"the key {step.key!r} is not allowed"
     elif op == "close_window" and not (step.app or "").strip():
         return False, "close which window?"
+    elif op == "create_folder" and not folder_ok(step.name or ""):
+        return False, "a folder name may only have letters, numbers, spaces, - and _"
+    elif op == "set_volume" and step.level is None:
+        return False, "volume to what level?"
+    elif op == "switch_to" and not (step.app or "").strip():
+        return False, "switch to which app?"
     if op in ("search", "play_youtube") and _has(step.query or "", REFUSED):
         return False, "that search has words I don't act on"
     return True, ""
@@ -469,3 +479,140 @@ def instant(s: str) -> Optional[tuple[str, object]]:
 def notepad_is_new(tabs: list[str]) -> bool:
     """Only a Notepad with one new, unmodified tab may be typed into (never the user's text)."""
     return len(tabs) == 1 and tabs[0].strip().lower().endswith("unmodified.")
+
+
+# ---------- round 4: the demo checklist; clear single commands run instantly, no model ----------
+
+CHECKLIST = ("Open Google Chrome", "Open YouTube Music and play Kya Baat Hai by Harrdy Sandhu", "Pause the song",
+             "Set volume to 40%", "Open Notepad and type Hello Sky Dive", "Create a folder named SkyDive on Desktop",
+             "Open Calculator and calculate 125 x 48", "Search Google for the latest AI news",
+             "Open GitHub and navigate to my repositories", "Open VS Code", "Switch to Chrome",
+             "Take a screenshot and save it to Desktop", "Minimise all windows", "Open Windows Settings",
+             "Stop all ongoing agent actions")
+GITHUB_REPOS = "github:repositories"   # placeholder site: the runtime fills in --github-user
+_FOLDER = re.compile(r"^[A-Za-z0-9 _-]{1,60}$")
+_OPS_WORDS = [(r"\s*(?:x|×|\*|times|into|multiplied by|multiply by)\s*", "*"), (r"\s*(?:\+|plus)\s*", "+"),
+              (r"\s*(?:minus|-)\s*", "-"), (r"\s*(?:/|÷|divided by|over)\s*", "/")]
+_BROWSER = r"(?:google chrome|chrome|the browser|browser|edge|microsoft edge)"
+
+
+def is_stop(s: str) -> bool:
+    """'stop', 'stop everything', 'Stop all ongoing agent actions': stop at once."""
+    w = text.words(s)
+    return text.is_spoken_stop(s) or (bool(w) and w[0] == "stop" and len(w) <= 6)
+
+
+def github_repos_url(user: Optional[str]) -> Optional[str]:
+    if user and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", user):
+        return f"https://github.com/{user}?tab=repositories"
+    return None
+
+
+def folder_ok(name: str) -> bool:
+    n = name or ""
+    return bool(_FOLDER.match(n)) and n.strip(" .") == n
+
+
+def spoken_expression(s: str) -> Optional[str]:
+    """'125 × 48', '125 times 48', '5 multiplied by 6' -> '125*48' (digits only, else None)."""
+    e = s.lower().replace(",", "")
+    for pat, op in _OPS_WORDS:
+        e = re.sub(pat, op, e)
+    e = e.replace(" ", "")
+    return e if re.fullmatch(r"\d+(?:\.\d+)?(?:[*+/-]\d+(?:\.\d+)?)+", e) else None
+
+
+def calc_value(expression: str) -> Optional[str]:
+    """Our own result for an allowed expression (to check what Calculator shows), or None."""
+    import ast
+    import operator as o
+    ops = {ast.Add: o.add, ast.Sub: o.sub, ast.Mult: o.mul, ast.Div: o.truediv, ast.USub: o.neg}
+
+    def ev(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.BinOp) and type(n.op) in ops:
+            return ops[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp) and type(n.op) in ops:
+            return ops[type(n.op)](ev(n.operand))
+        raise ValueError("not allowed")
+    if not calc_ok(expression):
+        return None
+    try:
+        v = ev(ast.parse(expression.replace(" ", ""), mode="eval").body)
+    except (ValueError, SyntaxError, ZeroDivisionError):
+        return None
+    return str(int(v)) if float(v).is_integer() else f"{v:.10g}"
+
+
+def display_matches(display: str, expected: Optional[str]) -> bool:
+    return expected is not None and re.sub(r"[,\s\u202f\u00a0]", "", display or "") == expected
+
+
+def quick(s: str, github_user: Optional[str] = None) -> Optional[list[PlanStep]]:
+    """A clear single command -> its steps, run at once with no model. None = unclear or combined:
+    the planner decides. Only fixed step types; the text parts come from what was said."""
+    n = re.sub(r"\s+", " ", re.sub(r"^(?:please|ok|okay|hey|now)\s+|\s+please$", "", _norm(s))).strip()
+    n = n.rstrip(".!?, ")
+    P = PlanStep
+    if re.fullmatch(r"open (?:the )?" + _BROWSER, n):
+        return [P(op="open_app", app="browser")]
+    if re.fullmatch(r"open (?:the )?youtube music", n):
+        return [P(op="open_site", site="YouTube Music")]
+    m = re.fullmatch(r"(?:open (?:the )?youtube music,? and |on youtube music,? )?play (.+?)(?: on (youtube music|youtube))?", n)
+    if m and not re.search(r"\b(?:first|second|next|previous|it|this|that)\b", m.group(1)) and "youtube music" in n:
+        return [P(op="play_youtube", query=m.group(1).strip(" ,"), site="YouTube Music")]
+    if m and m.group(2) == "youtube" and not re.search(r"\b(?:first|second|next|previous|it|this|that)\b", m.group(1)):
+        return [P(op="play_youtube", query=m.group(1).strip(" ,"))]
+    m = re.fullmatch(r"(?:set|change|turn) (?:the )?(?:system |computer )?volume (?:to|at) (\d{1,3}) ?(?:%|percent)?", n)
+    if m and int(m.group(1)) <= 100:
+        return [P(op="set_volume", level=int(m.group(1)))]
+    m = re.fullmatch(r"(?:open notepad,? and )?(?:type|write) (.+?)(?: in notepad)?", n)
+    if m and ("notepad" in n):
+        said = re.search(r"(?:type|write) (.+?)(?: in notepad)?[.!?]?$", s.strip(), re.I)
+        return [P(op="write", text=(said.group(1) if said else m.group(1)).strip(" ,."))]
+    m = re.fullmatch(r"(?:create|make) (?:a )?(?:new )?folder (?:named |called )?(.+?)(?: on (?:the |my )?desktop)?", n)
+    if m:
+        said = re.search(r"folder (?:named |called )?(.+?)(?: on (?:the |my )?desktop)?[.!?]?$", s.strip(), re.I)
+        return [P(op="create_folder", name=(said.group(1) if said else m.group(1)).strip(" ,.")[:60])]
+    m = re.fullmatch(r"(?:open (?:the )?calculator,? and )?(?:calculate|compute|what is|what's) (.+)", n)
+    if m and spoken_expression(m.group(1)):
+        return [P(op="calculate", expression=spoken_expression(m.group(1)))]
+    if re.fullmatch(r"open (?:the )?github,? and (?:navigate|go|take me) to my repositories|open my (?:github )?repositories"
+                    r"|(?:go|navigate) to my (?:github )?repositories", n):
+        return [P(op="open_site", site=GITHUB_REPOS)]
+    m = re.fullmatch(r"switch (?:to|over to) (?:the )?(.+?)(?: window| app)?", n)
+    if m:
+        return [P(op="switch_to", app=m.group(1))]
+    if re.fullmatch(r"take a screenshot(?:,? and save it (?:to|on) (?:the |my )?desktop)?|screenshot", n):
+        return [P(op="screenshot")]
+    if re.fullmatch(r"minimi[sz]e (?:all|everything)(?: (?:the )?windows)?|show (?:the |my )?desktop", n):
+        return [P(op="minimise_all")]
+    if re.fullmatch(r"open (?:the )?(?:windows )?settings(?: app)?", n):
+        return [P(op="open_settings")]
+    steps, goal = split_local(s)
+    if steps and not goal:
+        return [P(op="open_app", app=st.app) if st.url in (None, "about:blank") else P(op="open_site", site=st.url)
+                for st in steps]
+    m = re.fullmatch(r"close (?:the |my )?(calculator|calc|notepad|paint|browser|chrome|google chrome|edge|youtube|google)"
+                     r"(?: window| app)?", n)
+    if m:
+        return [P(op="close_window", app={"chrome": "browser", "google chrome": "browser"}.get(m.group(1), m.group(1)))]
+    m = re.fullmatch(r"(?:open|launch|start) (?:the |my )?([a-z0-9][a-z0-9 .+-]{1,40})", n)
+    if m and not re.search(r"\b(?:and|then|also)\b|,", m.group(1)) and not needs_login(m.group(1)):
+        return [P(op="open_app", app=m.group(1))]
+    return None
+
+
+def checklist_item(st: PlanStep) -> Optional[int]:
+    """Which demo checklist item (0-14) a step is, or None."""
+    op = st.op
+    if op == "open_app":
+        k = _key(st.app).removeprefix("the ").strip()
+        return 0 if OWN_APPS.get(k) == "browser" or "chrome" in k else 9 if k in ("vs code", "vscode", "visual studio code", "code") else None
+    if op == "open_site" and st.site == GITHUB_REPOS:
+        return 8
+    if op == "open_site" and (st.site or "").startswith("https://www.google.com/search"):
+        return 7
+    return {"play_youtube": 1, "set_volume": 3, "write": 4, "create_folder": 5, "calculate": 6, "search": 7,
+            "switch_to": 10, "screenshot": 11, "minimise_all": 12, "open_settings": 13}.get(op)

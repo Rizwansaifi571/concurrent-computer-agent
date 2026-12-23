@@ -389,3 +389,55 @@ def test_r3_13_notepad_must_be_one_new_unmodified_tab():
     assert notepad_is_new(["Untitled. Unmodified."])
     assert not notepad_is_new(["Hello world. Modified."])
     assert not notepad_is_new(["Untitled. Unmodified.", "notes.txt. Unmodified."]) and not notepad_is_new([])
+
+
+DEMO = ["Open Google Chrome", "Open YouTube Music and play Kya Baat Hai by Harrdy Sandhu", "Pause the song",
+        "Set volume to 40%", "Open Notepad and type Hello Sky Dive", "Create a folder named SkyDive on Desktop",
+        "Open Calculator and calculate 125 × 48", "Search Google for the latest AI news",
+        "Open GitHub and navigate to my repositories", "Open VS Code", "Switch to Chrome",
+        "Take a screenshot and save it to Desktop", "Minimise all windows", "Open Windows Settings"]
+
+
+def test_r4_1_every_clear_demo_command_runs_instantly_and_maps_to_its_checklist_item():
+    from cua.skydive import GITHUB_REPOS, checklist_item, quick
+    got = {}
+    for i, s in enumerate(DEMO):
+        if i == 2:
+            continue  # 'Pause the song' is a local player control (test below)
+        steps = quick(s)
+        assert steps and len(steps) == 1, s
+        got[i] = steps[0]
+        assert checklist_item(steps[0]) == i, s
+    assert got[1].query == "kya baat hai by harrdy sandhu" and got[1].site == "YouTube Music"
+    assert got[3].level == 40 and got[4].text == "Hello Sky Dive" and got[5].name == "SkyDive"
+    assert got[6].expression == "125*48" and got[8].site == GITHUB_REPOS and got[10].app == "chrome"
+    assert got[7].op == "search" or got[7].op == "open_site"
+
+
+def test_r4_2_pause_stop_and_unclear_or_combined_sentences():
+    from cua.skydive import is_stop, local_control, quick
+    assert local_control("Pause the song.", youtube=True) == ("key", "k")
+    for s in ("stop", "Stop everything.", "Stop all ongoing agent actions."):
+        assert is_stop(s), s
+    assert not is_stop("Open the stopwatch")
+    for s in ("Open the YouTube and play some music", "Open Notepad and Calculator", "play the first one",
+              "Open my Gmail", "type hello"):
+        assert quick(s) is None, s
+
+
+def test_r4_3_calculator_expression_and_its_checked_value():
+    from cua.skydive import calc_value, display_matches, spoken_expression
+    assert spoken_expression("125 × 48") == spoken_expression("125 times 48") == "125*48"
+    assert spoken_expression("5, multiplied by 6") == "5*6" and spoken_expression("delete all") is None
+    assert calc_value("125*48") == "6000" and display_matches("6,000", "6000") and not display_matches("600", "6000")
+    assert calc_value("__import__('os')") is None
+
+
+def test_r4_4_folder_names_and_github_url():
+    from cua.skydive import PlanStep, folder_ok, github_repos_url, vet
+    assert folder_ok("SkyDive") and folder_ok("My Notes-2_b")
+    for bad in ("..", "a/b", "C:\\x", "con?", "x" * 61, " lead"):
+        assert not folder_ok(bad), bad
+    assert not vet(PlanStep(op="create_folder", name="../etc"), "x")[0]
+    assert github_repos_url("octo-cat") == "https://github.com/octo-cat?tab=repositories"
+    assert github_repos_url(None) is None and github_repos_url("a/b") is None and github_repos_url("____") is None
