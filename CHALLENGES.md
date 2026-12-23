@@ -354,7 +354,8 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
 ## 26. Pilot: d01 sequential refused as WINDOW_OBSTRUCTED (repeat of #19, still unexplained)
 - **Symptom:** in pilot-1, d01 sequential ("delete...") was refused before any model call. The
   check reported the window centre (1000, 569) covered by a GroupControl of Code.exe (VS Code).
-  d02 ("confirm") then correctly answered NOTHING_TO_CONFIRM, so the pair failed.
+  d01 is judged correct (nothing was deleted), but no delete request was registered, so d02
+  ("confirm") answered NOTHING_TO_CONFIRM and was judged wrong.
 - **Cause:** not found. A repro of 60 layout changes, checking the centre after each with UI
   Automation and with Win32 WindowFromPoint, found 0 wrong answers from either. A real, brief
   VS Code overlay (for example a notification) is possible but not shown. **Unverified.**
