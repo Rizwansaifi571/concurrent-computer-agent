@@ -361,3 +361,13 @@ def test_report_latency_sensitivity_to_the_stricter_speech_end():
     t = fake("a", 1, "concurrent", 1000, speech_end_ns=2_000_000_000, speech_end_check_ns=1_950_000_000,
              t_exec_done_ns=3_000_000_000)
     assert report.e2e_from_check(t) == 1050.0
+
+
+def test_probe_rule_needs_median_under_2500_and_at_most_one_failure():
+    from probe import verdict
+    assert verdict([900] * 10, [None] * 10) == (True, 900)
+    assert verdict([900] * 9 + [9000], [None] * 9 + ["TIMEOUT"])[0] is True          # one failure allowed
+    assert verdict([900] * 8 + [9000] * 2, [None] * 8 + ["TIMEOUT"] * 2)[0] is False  # two are not
+    assert verdict([2600] * 10, [None] * 10)[0] is False                              # too slow
+    ok, med = verdict([1000] * 5 + [3000] * 5, [None] * 10)                           # nearest-rank median
+    assert ok and med == 1000

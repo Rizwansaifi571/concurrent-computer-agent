@@ -91,7 +91,29 @@ kept in `bench/results/pilot-1.jsonl` and `pilot-2.jsonl` and never enter the be
 
 ## Method
 
-To be completed before the run: probe rule, run rules, limitations.
+Rules written down before the run, at the frozen tag `bench-v1`:
+
+- **Probe before starting** (`bench/probe.py`): 10 real calls, same model, settings and prompt, on
+  a crop of our test window. Start only if the median answer time is under 2500 ms and at most 1
+  call fails. Otherwise wait 30 minutes and probe again. After 3 failed probes, stop and ask.
+  Every probe result and its time window is published (`bench/results/probes.jsonl`).
+- **Trials**: 25 cases x 2 architectures x 3 repeats = 150, run by `bench/run_bench.py`. For each
+  (case, repeat) both architectures run back to back, in an order drawn from a seeded RNG (seed
+  20261225, saved in the header). Repeat N uses voice vN, the same file for both.
+- **Keep every trial.** No trial is dropped, re-run or re-rolled. A trial cut by a crash is kept
+  as INTERRUPTED; a d02 whose d01 was cut is kept as NOT_RUN.
+- **Frozen code.** The run refuses to start with uncommitted code changes. If code, prompt or
+  settings change during the run, the whole run is discarded and restarted (the resume check
+  compares commit, settings, seed, plan, cases and audio manifest).
+- **Pacing and cap**: at most `--rpm` requests per minute (15 unless the account tier allows
+  more), paced before each unit, never between d01 and its confirm d02. The milestone ledger
+  stops the run cleanly before it could pass 400 requests (503 retries included).
+- **Optional modes** (`--fast-path`, then `--hedge 1000`) run after the main run, on the 7 click
+  cases x 3 repeats, concurrent only, and are reported separately.
+- **Latency** (E2E) is measured from the speech end mark of the audio file to the moment our input
+  (SendInput) for the action is done. The time of the first input event the test app itself
+  receives is stored too (E2E_ui). Percentiles are nearest-rank; a failed trial counts as
+  infinitely slow.
 
 ## Results
 
