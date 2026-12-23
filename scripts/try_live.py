@@ -106,6 +106,10 @@ def show(r: dict, http_requests: Optional[int]) -> None:
 
 
 async def main(a: argparse.Namespace) -> None:
+    if a.skydive:  # real apps; its own request log (bench/results/requests_skydive.jsonl)
+        from cua.skydive_run import run as skydive
+        await skydive(a, ledger.add)
+        return
     room = ledger.CAP - ledger.used()
     limit = min(a.limit, room)
     if limit < 2:
@@ -188,6 +192,9 @@ if __name__ == "__main__":
     p.add_argument("--fast-path", action="store_true", help="optional mode: simple clicks without the model")
     p.add_argument("--limit", type=int, default=20, help="max Gemini requests this session (default 20)")
     p.add_argument("--device", type=int, default=None, help="input device index (record_wav.py --list)")
+    p.add_argument("--skydive", action="store_true", help="real apps: YouTube, Google, browser, Calculator, Notepad")
+    p.add_argument("--say", action="append", default=[], help="skydive: a command instead of the microphone (repeatable)")
+    p.add_argument("--gap", type=float, default=0, help="skydive --say: seconds between commands (0 = wait for each)")
     try:
         asyncio.run(main(p.parse_args()))
     except KeyboardInterrupt:

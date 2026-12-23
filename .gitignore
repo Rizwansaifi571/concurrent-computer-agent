@@ -28,3 +28,6 @@ bench/audio/m1_03_scroll_down.wav
 bench/audio/m3_trimmed/
 # The user's own recordings (not used; synthetic voices are used instead). Kept on disk, never committed.
 bench/audio/m3/
+
+# Skydive mode: separate signed-out Edge profile, never committed
+.skydive/
