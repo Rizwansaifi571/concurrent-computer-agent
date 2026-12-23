@@ -717,8 +717,8 @@ def needs_more(s: str) -> bool:
 def player_button(names: list[str]) -> Optional[str]:
     """The main player's Play/Pause button among a page's buttons: YouTube's player says '(k)';
     otherwise a Pause button (only the playing player has one), else the first Play."""
-    cands = [n for n in names if re.fullmatch(r"(Pause|Play)( \(k\))?", n)]
-    return next((n for n in cands if n.endswith("(k)")), None) or next((n for n in cands if n == "Pause"), None) \
+    cands = [n for n in names if re.fullmatch(r"(Pause|Play)( \(k\)| keyboard shortcut k)?", n)]
+    return next((n for n in cands if n.endswith("(k)") or n.endswith("shortcut k")), None) or next((n for n in cands if n == "Pause"), None) \
         or (cands[0] if cands else None)
 
 

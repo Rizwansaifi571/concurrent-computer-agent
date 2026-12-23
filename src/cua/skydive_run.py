@@ -274,7 +274,7 @@ def notepad_text(hwnd: int) -> str:
 
 
 _PLAYER: dict[int, object] = {}  # browser window -> its player's Play/Pause button (found once)
-_PLAYER_NAME = re.compile(r"(Pause|Play)( \(k\))?")
+_PLAYER_NAME = re.compile(r"(Pause|Play)( \(k\)| keyboard shortcut k)?")  # YouTube renames it after a press
 
 
 def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
@@ -294,7 +294,7 @@ def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
         root = doc or auto.ControlFromHandle(hwnd)
         ua = uia_core._AutomationClient.instance().IUIAutomation
         names = ua.CreateFalseCondition()
-        for n in ("Pause (k)", "Play (k)", "Pause", "Play"):  # filtered by UI Automation itself: fast on big pages
+        for n in ("Pause (k)", "Play (k)", "Pause keyboard shortcut k", "Play keyboard shortcut k", "Pause", "Play"):  # filtered by UI Automation itself: fast on big pages
             names = ua.CreateOrCondition(names, ua.CreatePropertyCondition(auto.PropertyId.NameProperty, n))
         cond = ua.CreateAndCondition(ua.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty,
                                                                 auto.ControlType.ButtonControl), names)
@@ -1597,8 +1597,12 @@ class Skydive:
                 if b.startswith("Pause") and time.monotonic() > t_end - 3.5:
                     self.playing = True
                     return
-                if b.startswith("Play") and not pressed:
-                    await self.agent.executor.call(media_button, self.win.hwnd, "Play")
+                if b.startswith("Play") and not pressed:  # a real key press: autoplay ignores UI Automation
+                    await self.ready_window()
+                    er = await asyncio.shield(self.agent.executor.call(
+                        self._input, ModelAction(action="key", keys=["k"], target="player", conf=1.0), None))
+                    if er:
+                        raise Stopped(er)
                     pressed, t_end = True, time.monotonic() + 5
                 await asyncio.sleep(0.2)
             rec["check"] = ("unchecked", "")
@@ -1752,15 +1756,18 @@ class Skydive:
                             r["item"] = 2
                             self.tick(2, "ok", "button says Play")
                         return
-                    await self.agent.executor.call(media_button, self.win.hwnd, want)
-                    ok = False
-                    for _ in range(20):  # the button's name changes when the player has reacted (up to 3 s)
+                    ok, after = False, now
+                    # Pause: the button (UI Automation). Play: a real k key press below, because the
+                    # browser's autoplay rule ignores a UI Automation press for starting playback
+                    if want == "Pause":
+                        await self.agent.executor.call(media_button, self.win.hwnd, want)
+                    for _ in range(20 if want == "Pause" else 0):  # the name changes when the player reacts (3 s)
                         await asyncio.sleep(0.15)
                         after = await self.agent.executor.call(media_button, self.win.hwnd) or ""
                         if after.startswith("Play" if want == "Pause" else "Pause"):
                             ok = True
                             break
-                    if not ok:  # a late reaction counts too: never press k on top of it
+                    if not ok and want == "Pause":  # a late reaction counts too: never press k on top of it
                         late = await self.agent.executor.call(media_button, self.win.hwnd) or ""
                         ok = late.startswith("Play" if want == "Pause" else "Pause")
                     if ok:
