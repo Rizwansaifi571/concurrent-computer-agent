@@ -287,7 +287,12 @@ INTENT_SYSTEM = (
     "first video by itself: never put open_site or search before it. calculate opens Calculator and write "
     "opens a new Notepad file by themselves. Never invent words to write or search for: keep the user's "
     "words, fixing only words that were clearly misheard. Hindi words in song names are normal (e.g. "
-    "'kya baat hai'). "
+    "'kya baat hai'). More ops: close_tabs(query: words in the titles of the browser tabs to close; only "
+    "those tabs, never the whole window, e.g. 'Close the YouTube tabs'); open_folder(name: 'Desktop', "
+    "'Documents', 'Downloads' or 'Pictures'; also for 'go to pictures' in File Explorer); screenshot(app: "
+    "only that window, if the user names one); open_app('Edge') opens Microsoft Edge, not Chrome. 'notebook' "
+    "means Notepad; 'drive to' or 'right' before text usually means 'write'; 'I said ...' or 'please ...' "
+    "at the start is normal. Never type passwords or codes. "
     "First write heard = the exact words the user says in the audio (numbers as digits), before anything "
     "else; then plan from heard. The TRANSCRIPT is only a hint and is often wrong, above all for numbers, "
     "names and song titles: when heard and the transcript differ, use heard. Examples of transcript "
@@ -328,8 +333,8 @@ APP_DENY = re.compile(r"terminal|powershell|command prompt|\bcmd\b|\bwsl\b|ubunt
                       r"services|event viewer|disk management|computer management|recovery|msconfig|"
                       r"system configuration|windows security|defender|credential|bitlocker", re.I)
 OWN_APPS = {"calculator": "calculator", "calc": "calculator", "notepad": "notepad", "paint": "paint",
-            "mspaint": "paint", "ms paint": "paint", "browser": "browser", "edge": "browser",
-            "microsoft edge": "browser", "the browser": "browser", "web browser": "browser",
+            "mspaint": "paint", "ms paint": "paint", "browser": "browser", "edge": "edge",
+            "microsoft edge": "edge", "the browser": "browser", "web browser": "browser",
             "youtube": "browser", "google": "browser", "chrome": "browser", "google chrome": "browser"}
 INTENT_WORDS = VERBS | {"create", "make", "set", "switch", "take", "minimise", "minimize", "navigate", "turn", "change",
                         "calculate", "compute", "write", "close", "launch", "start", "quit", "exit",
@@ -524,7 +529,7 @@ GITHUB_REPOS = "github:repositories"   # placeholder site: the runtime fills in 
 _FOLDER = re.compile(r"^[A-Za-z0-9 _-]{1,60}$")
 _OPS_WORDS = [(r"\s*(?:x|×|\*|times|into|multiplied by|multiply by)\s*", "*"), (r"\s*(?:\+|plus)\s*", "+"),
               (r"\s*(?:minus|-)\s*", "-"), (r"\s*(?:/|÷|divided by|over)\s*", "/")]
-_BROWSER = r"(?:google chrome|chrome|the browser|browser|edge|microsoft edge)"
+_BROWSER = r"(?:google chrome|chrome|the browser|browser)"
 
 
 def is_stop(s: str) -> bool:
@@ -587,8 +592,17 @@ def quick(s: str, github_user: Optional[str] = None) -> Optional[list[PlanStep]]
     n = re.sub(r"\s+", " ", re.sub(r"^(?:please|ok|okay|hey|now)\s+|\s+please$", "", _norm(s))).strip()
     n = n.rstrip(".!?, ")
     P = PlanStep
+    if re.fullmatch(r"open (?:the )?(?:microsoft )?edge(?: browser)?", n):
+        return [P(op="open_app", app="edge")]  # Edge itself, with its own agent profile
     if re.fullmatch(r"open (?:the )?" + _BROWSER, n):
         return [P(op="open_app", app="browser")]
+    m = re.search(r"^close (?:all )?(?:the |my )?(?:all )?(.+?) tabs?[.!?]?$", s.strip(), re.I)
+    if m and not re.search(r"\b(?:and|then)\b", m.group(1)):
+        return [P(op="close_tabs", query=m.group(1).strip(" ,."))]
+    m = re.search(r"^(?:please )?take a screenshot of (?:only |just )?(?:the )?(.+?)(?: window)?(?:,? and save it .*)?[.!?]?$",
+                  s.strip(), re.I)
+    if m:
+        return [P(op="screenshot", app=m.group(1).strip(" ,.")[:60])]
     if re.fullmatch(r"open (?:the )?youtube music", n):
         return [P(op="open_site", site="YouTube Music")]
     m = re.fullmatch(r"(?:set|change|turn) (?:the )?(?:system |computer )?volume (?:to|at) (\d{1,3}) ?(?:%|percent)?", n)
@@ -617,6 +631,9 @@ def quick(s: str, github_user: Optional[str] = None) -> Optional[list[PlanStep]]
         return [P(op="minimise_all")]
     if re.fullmatch(r"open (?:the )?(?:windows )?settings(?: app)?", n):
         return [P(op="open_settings")]
+    m = re.fullmatch(r"(?:open|go to|show|show me) (?:the |my )?(desktop|documents|downloads|pictures)(?: folder)?", n)
+    if m:
+        return [P(op="open_folder", name=m.group(1).title())]
     steps, goal = split_local(s)
     if steps and not goal:
         return [P(op="open_app", app=st.app) if st.url in (None, "about:blank") else P(op="open_site", site=st.url)
@@ -810,3 +827,14 @@ def fix_words(s: str) -> str:
     s = _I_SAID.sub("", s or "")
     s = re.sub(r"\bnote ?book\b", "Notepad", s, flags=re.I)
     return _WRITE.sub(lambda m: m.group(1) + "write ", s)
+
+
+
+def player_want(goal: str) -> Optional[str]:
+    """'Play the song' -> 'Play', 'Pause the song' (also heard 'post a song') -> 'Pause', else None."""
+    w = set(text.words(goal))
+    if w & {"pause", "post", "pose", "paws", "pours", "hold"}:
+        return "Pause"
+    if w & {"play", "resume", "unpause", "continue", "start"}:
+        return "Play"
+    return None

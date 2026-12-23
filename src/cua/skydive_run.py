@@ -49,6 +49,7 @@ CHROME_PATHS = [Path(os.environ.get(v, d)) / "Google" / "Chrome" / "Application"
                              ("LOCALAPPDATA", ""))]
 BROWSER_EXE = next((p for p in CHROME_PATHS if p.exists()), None)  # Chrome if installed, else Edge (below)
 PROFILE = ROOT / ".skydive" / ("chrome-profile" if BROWSER_EXE else "edge-profile")  # agent's own, signed out
+EDGE_PROFILE = ROOT / ".skydive" / "edge-profile"  # 'open Edge': Edge with its own agent profile
 LEDGER = ROOT / "bench" / "results" / "requests_skydive.jsonl"
 DAY_CAP = 170
 SPEECH_ARCH = "medium"  # Skydive only: fewer wrong words than small for +78 ms (bench/skydive_asr_compare.py)
@@ -70,7 +71,7 @@ SKY_SYSTEM = (
     "down, use 5). For 'key', use names like 'enter', 'space' or 'k'. 'target' is the visible "
     "label of the element (for a video, its title; for a symbol button, its symbol, e.g. '='); never empty."
 )
-LABEL = {"browser": "Chrome" if BROWSER_EXE else "browser", "calculator": "Calculator", "notepad": "Notepad", "paint": "Paint"}
+LABEL = {"browser": "Chrome" if BROWSER_EXE else "browser", "edge": "Edge", "calculator": "Calculator", "notepad": "Notepad", "paint": "Paint"}
 EDGE_PATHS = [Path(os.environ.get(v, d)) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
               for v, d in (("ProgramFiles(x86)", r"C:\Program Files (x86)"), ("ProgramFiles", r"C:\Program Files"))]
 NOTES = ROOT / ".skydive" / "notes"  # the agent's own empty Notepad files (git-ignored)
@@ -145,10 +146,10 @@ def _exe(pid: int) -> str:
         return ""
 
 
-def _ours_edge(pid: int) -> bool:
+def _ours_edge(pid: int, profile: Path = PROFILE, exes: tuple = ("msedge.exe", "chrome.exe")) -> bool:
     try:
         p = psutil.Process(pid)
-        return p.name().lower() in ("msedge.exe", "chrome.exe") and str(PROFILE).lower() in " ".join(p.cmdline()).lower()
+        return p.name().lower() in exes and str(profile).lower() in " ".join(p.cmdline()).lower()
     except psutil.Error:
         return False
 
@@ -160,6 +161,7 @@ def find_window(app: str, skip: frozenset = frozenset()) -> Optional[tuple[int, 
         if h in skip:
             continue
         if (app == "browser" and cls.startswith("Chrome_WidgetWin") and _ours_edge(pid)) or \
+                (app == "edge" and cls.startswith("Chrome_WidgetWin") and _ours_edge(pid, EDGE_PROFILE, ("msedge.exe",))) or \
                 (app == "calculator" and cls == "ApplicationFrameWindow" and "Calculator" in title) or \
                 (app == "notepad" and cls == "Notepad") or (app == "paint" and cls == "MSPaintApp"):
             return h, pid, title
@@ -1205,13 +1207,13 @@ class Skydive:
             self.win, self.app = w, LABEL[app]
             await asyncio.sleep(0.2)
             return
-        await self.open(skydive.LocalStep(app, "about:blank" if app == "browser" else None, f"open {LABEL[app]}"))
+        await self.open(skydive.LocalStep(app, "about:blank" if app in ("browser", "edge") else None, f"open {LABEL[app]}"))
 
     async def open_app(self, name: str, rec: dict) -> None:
         own = skydive.OWN_APPS.get(skydive._key(name).removeprefix("the ").strip())
         if own:
-            if own == "browser":
-                await self.open(skydive.LocalStep("browser", "about:blank", "open the browser"))
+            if own in ("browser", "edge"):
+                await self.open(skydive.LocalStep(own, "about:blank", f"open {LABEL[own]}"))
             else:
                 await self._ensure(own)
             return
@@ -1331,12 +1333,13 @@ class Skydive:
     async def open(self, st: skydive.LocalStep, settle: bool = True) -> None:
         if st.app != "browser" and self.wins.get(st.app) and winapi.is_window(self.wins[st.app].hwnd):
             return await self._ensure(st.app)  # our own window of it is already open
-        if st.app == "browser":
-            exe = BROWSER_EXE or next((p for p in EDGE_PATHS if p.exists()), None)
+        if st.app in ("browser", "edge"):
+            edge = next((p for p in EDGE_PATHS if p.exists()), None)
+            exe, prof = (edge, EDGE_PROFILE) if st.app == "edge" else (BROWSER_EXE or edge, PROFILE)
             if exe is None:
-                raise Stopped("neither Chrome nor Edge was found")
-            PROFILE.mkdir(parents=True, exist_ok=True)
-            args = [str(exe), f"--user-data-dir={PROFILE}", "--no-first-run", "--no-default-browser-check",
+                raise Stopped("Edge was not found" if st.app == "edge" else "neither Chrome nor Edge was found")
+            prof.mkdir(parents=True, exist_ok=True)
+            args = [str(exe), f"--user-data-dir={prof}", "--no-first-run", "--no-default-browser-check",
                     "--disable-sync", "--hide-crash-restore-bubble", st.url]
         elif st.app == "calculator":
             args = ["calc.exe"]
@@ -1406,10 +1409,19 @@ class Skydive:
             if arg == "k":  # the player's own Play/Pause button (YouTube and YouTube Music), no mouse
                 now = await self.agent.executor.call(media_button, self.win.hwnd)
                 if now:
-                    want = "Pause" if now.startswith("Pause") else "Play"
+                    want = skydive.player_want(goal) or ("Pause" if now.startswith("Pause") else "Play")
+                    if not now.startswith(want):  # already as asked ('play' while playing): nothing to press
+                        r["executed"] = True
+                        r["steps"].append({"what": f"already {'playing' if want == 'Play' else 'paused'}",
+                                           "mode": "local", "check": "ok"})
+                        self.playing = want == "Play"
+                        if want == "Pause":
+                            r["item"] = 2
+                            self.tick(2, "ok", "button says Play")
+                        return
                     await self.agent.executor.call(media_button, self.win.hwnd, want)
                     ok = False
-                    for _ in range(10):  # the button's name changes when the player has reacted
+                    for _ in range(20):  # the button's name changes when the player has reacted (up to 3 s)
                         await asyncio.sleep(0.15)
                         after = await self.agent.executor.call(media_button, self.win.hwnd) or ""
                         if after.startswith("Play" if want == "Pause" else "Pause"):
@@ -1423,6 +1435,7 @@ class Skydive:
                         self.tick(2, "ok" if ok else "failed", "button now says Play")
                     if not ok:
                         raise Stopped("the player did not change")
+                    self.playing = want == "Play"
                     return
             if arg in ("k", "m", "f"):
                 focused = await self.agent.executor.call(lambda: getattr(auto.GetFocusedControl(), "ControlTypeName", ""))
@@ -1667,6 +1680,15 @@ async def run(a, ledger_add) -> None:
     try:
         await agent.start()
         sky = Skydive(agent, panel, limit, log)
+
+        async def warm() -> None:  # open the HTTPS connection now: the first command was 1.7 s slower cold
+            t = now_ns()
+            try:
+                await agent.planner.client.aio.models.get(model=s.model)  # model info only, not a generation
+                log.emit("skydive_warm", ms=round((now_ns() - t) / 1e6))
+            except (errors.APIError, httpx2.TransportError, OSError) as e:
+                log.emit("skydive_warm_failed", detail=repr(e)[:120])
+        asyncio.create_task(warm())
         panel.set(state="listening", requests=sky._req())
         print(f"Skydive ready ({limit} requests allowed). Panel excluded from capture: {panel.excluded}. "
               "Stop: say 'stop', press Escape or move the mouse. Emergency: Ctrl+Alt+X.", flush=True)
