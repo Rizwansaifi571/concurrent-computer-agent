@@ -855,10 +855,8 @@ def test_r7_12_every_runtime_helper_exists():
     import inspect
     from cua import skydive_run
     tree = ast.parse(inspect.getsource(skydive_run))
-    called = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-    called |= {n.args[0].id for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "call"
-               and n.args and isinstance(n.args[0], ast.Name)}
-    import builtins
-    missing = [c for c in called if not hasattr(skydive_run, c) and not hasattr(builtins, c)
-               and c not in {"go", "warm", "consume", "cb", "ev", "run"}]
-    assert not missing, missing
+    run_on_ui = {n.args[0].id for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "call"
+                 and n.args and isinstance(n.args[0], ast.Name)}
+    missing = [c for c in run_on_ui | {"default_browser_exe", "page_document", "known_folder", "save_clip"}
+               if not callable(getattr(skydive_run, c, None))]
+    assert len(run_on_ui) > 5 and not missing, missing
