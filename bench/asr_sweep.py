@@ -49,7 +49,33 @@ STAGES = {
     "vad": [("base", {}), ("vwd=0.35", {"vad_window_duration": "0.35"}), ("vwd=0.25", {"vad_window_duration": "0.25"}),
             ("vwd=0.15", {"vad_window_duration": "0.15"}), ("vth=0.35", {"vad_threshold": "0.35"}),
             ("vth=0.65", {"vad_threshold": "0.65"}), ("keyterms", {}, BUTTONS)],
+    # Milestone 3 step B1, on the practice voice only (--practice), shortest first
+    "b1": [("vwd=0.25", {"vad_window_duration": "0.25"}), ("vwd=0.35", {"vad_window_duration": "0.35"}),
+           ("vwd=0.5", {"vad_window_duration": "0.5"}), ("vad-default", {})],
+    # Diagnostic only (not a B1 candidate): can a longer window keep a paused correction in one line?
+    "b1-long": [("vwd=0.75", {"vad_window_duration": "0.75"}), ("vwd=1.0", {"vad_window_duration": "1.0"}),
+                ("vwd=1.5", {"vad_window_duration": "1.5"})],
 }
+MARKS: dict[str, float] = {}   # file -> speech end in s, from the generator (--practice)
+PAUSED: set[str] = set()        # practice files that hold a correction or stop after a pause
+
+
+def practice_wavs() -> list[tuple[str, str, str, str]]:
+    """The practice voice's files from bench/audio/synth/manifest.csv; never the benchmark voices."""
+    import csv
+    import sys
+    sys.path.insert(0, str(ROOT / "src"))
+    from cua.text import after_last_correction
+    out = []
+    with open(ROOT / "bench" / "audio" / "synth" / "manifest.csv", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            if r["set"] != "practice":
+                continue
+            MARKS[r["file"]] = float(r["end_s"])
+            if int(r["pause_ms"]):
+                PAUSED.add(r["file"])
+            out.append((r["file"], r["text"], after_last_correction(r["text"]), f"practice p{r['pause_ms']}"))
+    return out
 
 
 def norm(s: str) -> list[str]:
@@ -83,7 +109,7 @@ class Rec(TranscriptEventListener):
 def run_one(tr: Transcriber, update_interval: float, wav: str, pad_s: float) -> dict:
     data, sr = load_wav_file(str(ROOT / wav))
     audio = np.asarray(data, np.float32)
-    end_ms = speech_end_s(audio, sr) * 1000
+    end_ms = MARKS[wav] * 1000 if wav in MARKS else speech_end_s(audio, sr) * 1000
     audio = np.concatenate([audio, np.zeros(int(pad_s * sr), np.float32)])
     step = int(CHUNK_S * sr)
     t0 = time.perf_counter()
@@ -105,6 +131,7 @@ def run_one(tr: Transcriber, update_interval: float, wav: str, pad_s: float) -> 
 
 def main(a: argparse.Namespace) -> None:
     base = dict(kv.split("=", 1) for kv in a.base.split(",")) if a.base else {}
+    wavs = practice_wavs() if a.practice else WAVS
     path, arch = get_model_for_language("en", ModelArch.SMALL_STREAMING)
     proc = psutil.Process()
     out = []
@@ -116,7 +143,7 @@ def main(a: argparse.Namespace) -> None:
         tr = Transcriber(path, arch, a.update_interval, opts or None)
         if keyterms:
             tr.set_keyterms(keyterms)
-        for wav, expect, intent, label in WAVS:
+        for wav, expect, intent, label in wavs:
             c0, w0 = proc.cpu_times(), time.perf_counter()
             r = run_one(tr, a.update_interval, wav, a.pad)
             c1, wall = proc.cpu_times(), time.perf_counter() - w0
@@ -127,7 +154,7 @@ def main(a: argparse.Namespace) -> None:
             last_final = r["finals"][-1][0] if r["finals"] else None
             row = {"stage": a.stage, "setting": name, "options": opts, "keyterms": keyterms,
                    "update_interval": a.update_interval, "wav": wav, "label": label, "heard": heard,
-                   "correct": norm(heard) == norm(expect), "lines": len(r["finals"]),
+                   "correct": norm(heard) == norm(expect), "lines": len(r["finals"]), "paused": wav in PAUSED,
                    "forced": bool(last_final and last_final >= r["feed_done_ms"]),
                    "F_est_ms": round(last_final - r["end_ms"]) if last_final else None,
                    "S_est_ms": round(hit - r["end_ms"]) if hit else None,
@@ -140,6 +167,11 @@ def main(a: argparse.Namespace) -> None:
     with open(ROOT / "logs" / "asr_sweep.jsonl", "a", encoding="utf-8") as f:
         for row in out:
             f.write(json.dumps(row) + "\n")
+    if a.practice:
+        print("\nsplit corr/stop = paused practice sentences whose final transcript came in more than one line")
+        for name in dict.fromkeys(r["setting"] for r in out):
+            rows = [r for r in out if r["setting"] == name]
+            print(f"{name:12} split corr/stop {sum(r['lines'] > 1 for r in rows if r['paused'])}")
     print("\nsetting        acc   split  F p50  F max  S p50  S max  gap   cpu")
     for name in dict.fromkeys(r["setting"] for r in out):
         rows = [r for r in out if r["setting"] == name]
@@ -158,4 +190,5 @@ if __name__ == "__main__":
     p.add_argument("--update-interval", type=float, default=0.2)
     p.add_argument("--pad", type=float, default=1.5)
     p.add_argument("--only", default="", help="comma-separated setting names")
+    p.add_argument("--practice", action="store_true", help="the practice voice's files only (Milestone 3 B1)")
     main(p.parse_args())

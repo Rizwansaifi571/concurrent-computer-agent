@@ -303,10 +303,12 @@ def test_real_test_window_after_close_is_window_gone():
 # ---- keyterm check: judged only on dev_*.wav practice recordings ----
 
 def test_keyterm_expected_text_comes_from_the_dev_file_name():
-    from keyterm_check import DEV_GLOB, expected_from_name
-    assert expected_from_name(Path("dev_click_the_cancel_button_2.wav")) == "click the cancel button"
+    from keyterm_check import DEV_DIR, DEV_GLOB, expected_from_name
+    assert expected_from_name(Path("dev_click_blue_sorry_click_red_p500.wav")) == "click blue sorry click red"
     assert expected_from_name(Path("dev_tap_submit.wav")) == "tap submit"
-    assert DEV_GLOB == "dev_*.wav" and not list((ROOT / "bench" / "audio" / "m3").glob(DEV_GLOB))
+    assert DEV_DIR.name == "practice"  # the practice voice only
+    for v in ("v1", "v2", "v3"):  # the benchmark voices never match
+        assert not list((DEV_DIR.parent / v).glob(DEV_GLOB))
 
 
 def test_keyterm_rule_needs_a_fix_and_no_new_error():

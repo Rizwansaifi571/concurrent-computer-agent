@@ -1,11 +1,11 @@
 """Should speech recognition be biased towards the visible control names (Moonshine set_keyterms)?
 
-Judged ONLY on separate practice recordings, never on the 25 benchmark recordings:
+Judged ONLY on the practice voice (bench/audio/synth/practice/dev_*.wav, kokoro_af_heart, sentences
+that are not in the benchmark), never on the benchmark voices:
 
-    bench/audio/dev_<the words you said>[_<take number>].wav
-    e.g. dev_click_the_cancel_button.wav, dev_click_the_cancel_button_2.wav
+    dev_<the words>[_p<pause ms>].wav, e.g. dev_click_blue_sorry_click_red_p500.wav
 
-The expected text is the file name without "dev_", the take number and the underscores.
+The expected text is the file name without "dev_", the pause suffix and the underscores.
 Each file is replayed in real time through the same streaming path and frozen speech settings
 as the agent, once without and once with keyterms = the test window's visible control names.
 
@@ -24,13 +24,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
 
+DEV_DIR = ROOT / "bench" / "audio" / "synth" / "practice"   # the practice voice only
 DEV_GLOB = "dev_*.wav"
 # Visible to UI Automation in the test window at reset (bench/test_app.py; Delete is hidden then)
 NAMES = ["Save", "Cancel", "Submit", "Red", "Blue", "Name", "Items"]
 
 
 def expected_from_name(path: Path) -> str:
-    stem = re.sub(r"_\d+$", "", path.stem[len("dev_"):])
+    stem = re.sub(r"_(p)?\d+$", "", path.stem[len("dev_"):])
     return stem.replace("_", " ")
 
 
@@ -62,9 +63,9 @@ def main() -> None:
     from asr_sweep import run_one
     from cua.config import Settings
 
-    files = sorted((ROOT / "bench" / "audio").glob(DEV_GLOB))
+    files = sorted(DEV_DIR.glob(DEV_GLOB))
     if not files:
-        sys.exit(f"no practice recordings found (bench/audio/{DEV_GLOB}); see the docstring for names")
+        sys.exit(f"no practice files found ({DEV_DIR / DEV_GLOB}); run bench/make_bench_audio.py")
     s = Settings()
     path, arch = get_model_for_language("en", ModelArch.SMALL_STREAMING)
     heard: dict[str, dict[Path, str]] = {}
@@ -72,7 +73,8 @@ def main() -> None:
         tr = Transcriber(path, arch, s.asr_update_interval, dict(s.asr_options))
         if mode == "on":
             tr.set_keyterms(NAMES)
-        heard[mode] = {f: " ".join(t for _, t in run_one(tr, s.asr_update_interval, str(f), 2.0)["finals"])
+        heard[mode] = {f: " ".join(t for _, t in run_one(tr, s.asr_update_interval, f.relative_to(ROOT).as_posix(),
+                                                           2.0)["finals"])
                        for f in files}
         tr.close()
     rows = []
