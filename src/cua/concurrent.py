@@ -28,7 +28,8 @@ import numpy as np
 
 from . import text
 from .events import now_ns
-from .pipeline import DONE, Shot, act, fast_path_target, infer, plan_final, resolve_instruction, take_shot
+from .pipeline import (DONE, Shot, act, fast_path_target, hold_for_words, infer, plan_final, resolve_instruction,
+                       take_shot)
 
 MAX_SPEC = 3
 # Input tokens of one crop request, measured in the synthetic runs (usage.in_tok 440-442). Used only
@@ -120,6 +121,10 @@ class Utt:
     spec_starts: list = field(default_factory=list)
     final_task: Optional[asyncio.Task] = None
     done: bool = False
+    t_first_ns: int = 0
+    final_t_ns: Optional[int] = None
+    has_words: bool = False
+    cont_of: Optional["Utt"] = None   # continuation rule: the earlier utterance this one corrects
 
 
 class Orchestrator:
@@ -131,20 +136,31 @@ class Orchestrator:
         self.cur: Optional[Utt] = None
         self.results: list[dict] = []
         self.result_event = asyncio.Event()
+        self.last_final: Optional[Utt] = None
 
     # ---- LISTEN -> INFER ----
 
     def feed(self, ev) -> None:
         log = self.ctx.log
-        if self.cur is None or ev.utt_id != self.cur.utt_id:
-            self.cur = self.utts.setdefault(ev.utt_id, Utt(ev.utt_id))
-        u = self.cur
+        if ev.utt_id not in self.utts:
+            self.utts[ev.utt_id] = Utt(ev.utt_id, t_first_ns=ev.t_ns)
+        u = self.cur = self.utts[ev.utt_id]
+        u.has_words = u.has_words or bool(text.words(ev.text))
         cmd = text.parse_command(ev.text)
-        if text.supersedes(ev.text):  # shared stale rule: a new command or stop cancels older, unexecuted ones
+        prev = self.last_final
+        if (prev is not None and prev is not u and u.cont_of is None and not prev.done
+                and not prev.r.get("exec_started") and prev.final_t_ns is not None
+                and u.t_first_ns - prev.final_t_ns <= text.CONT_WINDOW_S * 1e9 and text.is_continuation(ev.text)):
+            u.cont_of = prev  # continuation rule: join, cancel what the earlier part started
+            log.emit("continuation", text=ev.text, joins=prev.r.get("transcript"), **self._tr(u))
+            self._cancel_command(prev, "CONTINUED")
+        elif text.supersedes(ev.text):  # shared stale rule: a new command or stop cancels older, unexecuted ones
             for old in list(self.utts.values()):
-                if old is not u and not old.done:
+                if old is not u and old is not u.cont_of and not old.done:
                     self._cancel_command(old, "NEW_INSTRUCTION")
         if ev.final:
+            u.final_t_ns = ev.t_ns
+            self.last_final = u
             if u.final_task is None:
                 u.final_task = asyncio.create_task(self._on_final(u, ev))
             return
@@ -196,6 +212,10 @@ class Orchestrator:
             u.r.update(status="CANCELLED", code=code)
             u.final_task.cancel()
 
+    def _undecided(self, u: Utt) -> bool:
+        """New speech after u has started but has no words yet (continuation rule hold)."""
+        return any(v.utt_id > u.utt_id and not v.has_words for v in self.utts.values())
+
     def _tr(self, u: Utt) -> dict:
         return {"case": self.case, "utt": u.utt_id, "arch": "concurrent"}
 
@@ -203,9 +223,15 @@ class Orchestrator:
 
     async def _on_final(self, u: Utt, final) -> None:
         ctx, r, tr = self.ctx, u.r, {**self._tr(u), "cmd": uuid.uuid4().hex[:8]}
-        r.update(case=self.case, arch="concurrent", transcript=final.text, t_final_ns=final.t_ns, requests_before=ctx.requests)
+        said = final.text
+        if u.cont_of is not None:
+            first = u.cont_of.r.get("transcript") or ""
+            said = text.join_continuation(first, final.text)
+            r.update(continued=True, first_transcript=first)
+        r.update(case=self.case, arch="concurrent", transcript=said, t_final_ns=final.t_ns, requests_before=ctx.requests)
+        hold = lambda: hold_for_words(lambda: self._undecided(u))  # noqa: E731
         try:
-            instruction, confirmed, stop = resolve_instruction(ctx, final.text)
+            instruction, confirmed, stop = resolve_instruction(ctx, said)
             if stop:
                 self._cancel_spec(u, "stop")
                 r.update(status=stop[0], code=stop[1])
@@ -217,8 +243,8 @@ class Orchestrator:
             sp = u.spec
             shot: Optional[Shot] = None
             res = None
-            if sp and not confirmed and sig == sp.sig and text.speculation_matches(sp.text, final.text):
-                ctx.log.emit("spec_match", text=sp.text, final=final.text, waiting=not sp.task.done(), **tr)
+            if sp and not confirmed and sig == sp.sig and text.speculation_matches(sp.text, said):
+                ctx.log.emit("spec_match", text=sp.text, final=said, waiting=not sp.task.done(), **tr)
                 r.update(spec_used=True, spec_waited=not sp.task.done(), t_call_used_ns=sp.t_start_ns)
                 u.spec = None
                 shot, res = await sp.task
@@ -233,7 +259,7 @@ class Orchestrator:
                 res = await plan_final(ctx, self.win, shot, instruction, tr, "final")
             for attempt in (1, 2):
                 if await act(ctx, self.win, shot, res, u.utt_id, final.rev, instruction, confirmed, tr, r,
-                             attempt, stale=lambda: [], on_exec=lambda: r.update(exec_started=True)) == DONE:
+                             attempt, stale=lambda: [], on_exec=lambda: r.update(exec_started=True), hold=hold) == DONE:
                     break
                 if attempt == 2:
                     break
@@ -249,10 +275,15 @@ class Orchestrator:
             r.update(status="FAILED", code="INTERNAL_ERROR", detail=repr(e)[:300])
         finally:
             u.done = True
-            r.update(spec_started=u.started, spec_cancelled=u.cancelled, spec_wasted=u.wasted,
-                     t_spec_first_ns=u.spec_starts[0] if u.spec_starts else None,
+            parts = [u] + ([u.cont_of] if u.cont_of is not None else [])
+            starts = sorted(t for p in parts for t in p.spec_starts)
+            r.update(spec_started=sum(p.started for p in parts), spec_cancelled=sum(p.cancelled for p in parts),
+                     spec_wasted=sum(p.wasted for p in parts), t_spec_first_ns=starts[0] if starts else None,
                      requests=ctx.requests - r.pop("requests_before", ctx.requests),
-                     est_wasted_input_tokens=u.wasted * EST_INPUT_TOKENS)
-            ctx.log.emit("cmd_result", **{k: v for k, v in r.items() if k not in tr}, **tr)
-            self.results.append(r)
-            self.result_event.set()
+                     est_wasted_input_tokens=sum(p.wasted for p in parts) * EST_INPUT_TOKENS)
+            if r.get("code") == "CONTINUED":  # joined into a later utterance: that one reports the result
+                ctx.log.emit("cmd_continued", **{k: v for k, v in r.items() if k not in tr}, **tr)
+            else:
+                ctx.log.emit("cmd_result", **{k: v for k, v in r.items() if k not in tr}, **tr)
+                self.results.append(r)
+                self.result_event.set()

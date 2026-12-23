@@ -321,3 +321,18 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   Sequential runs record the unused transcript events in `leftover_events`.
 - **Evidence:** `bench/results/smoke-a1-split.jsonl`: one trial, `extra_results` holds the
   "Open youtube" command, `split_utterance: true`.
+
+## 24. Spoken corrections after a pause split into two utterances
+- **Symptom:** on the practice voice, all 15 sentences with a 350/500/700 ms pause before "no",
+  "sorry" or "actually" came out as two final transcripts ("Click cancel." + "Now the submit
+  button."). Both agents act on the first final, so they would click the first-named button.
+- **Cause:** Moonshine's end-of-utterance detection closes the line at the pause. No tested
+  `vad_window_duration` prevented it without losing words (0.25-0.5 s and default: 15/15 split;
+  1.0 s: 5/15 split and first words dropped; 1.5 s: words lost everywhere).
+- **Fix (user's choice, both architectures):** the continuation rule. `text.is_continuation` /
+  `join_continuation`; the speech listener reports new speech as an empty event (`on_line_started`);
+  `pipeline.hold_for_words` waits up to 1 s before executing while new speech has no words;
+  concurrent: `Orchestrator.feed` joins and cancels with code CONTINUED; sequential: `run_command`
+  re-plans the joined text after a STALE_REV caused by a continuation.
+- **Evidence:** tests/test_continuation.py (5 tests); offline on the practice voice 15/15 paused
+  sentences became one instruction, new speech detected 260-730 ms after the first final.

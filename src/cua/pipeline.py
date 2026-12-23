@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional
 
 from . import text
 from .capture import Frame, crop_bgr, encode_jpeg, patch_mean_diff, region_mean_diff
@@ -68,6 +68,21 @@ async def infer(ctx, shot: Shot, instruction: str, tr: dict, kind: str) -> PlanR
     return res
 
 
+async def _no_hold() -> Optional[float]:
+    return None
+
+
+async def hold_for_words(undecided: Callable[[], bool], max_s: float = text.HOLD_MAX_S) -> Optional[float]:
+    """Wait while new speech has started but has no words yet (at most max_s).
+    Returns the time held in ms, or None if there was nothing to wait for."""
+    t0 = now_ns()
+    if not undecided():
+        return None
+    while undecided() and now_ns() - t0 < max_s * 1e9:
+        await asyncio.sleep(0.02)
+    return ms(t0, now_ns())
+
+
 def fast_path_target(instruction: str, controls: list[dict]) -> Optional[dict]:
     """Optional mode (--fast-path, off by default): a simple spoken click whose target is exactly
     one enabled, visible control can be clicked without the model. None = use the model.
@@ -121,7 +136,8 @@ def resolve_instruction(ctx, final_text: str) -> tuple[Optional[str], bool, Opti
 
 async def act(ctx, win, shot: Shot, res: PlanResult, utt_id: int, rev: int, instruction: str, confirmed: bool,
               tr: dict, r: dict, attempt: int, stale: Callable[[], list] = lambda: [],
-              on_exec: Callable[[], None] = lambda: None) -> str:
+              on_exec: Callable[[], None] = lambda: None,
+              hold: Callable[[], Awaitable[Optional[float]]] = _no_hold) -> str:
     """Check a model answer against the latest screen and the policy, then execute it.
     Fills r. Returns DONE, or RETRY when the target moved (caller re-infers once)."""
     s, log = ctx.s, ctx.log
@@ -137,6 +153,9 @@ async def act(ctx, win, shot: Shot, res: PlanResult, utt_id: int, rev: int, inst
     if res.action.action in ("noop", "wait"):
         r.update(status="NOOP", code="MODEL_NOOP")
         return DONE
+    held = await hold()  # continuation rule: is the user still talking? (both architectures)
+    if held is not None:
+        r["held_ms"] = held
     t_v0 = now_ns()
     px = env.map_point()
     newer = stale()

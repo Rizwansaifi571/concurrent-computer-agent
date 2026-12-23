@@ -98,9 +98,10 @@ def outcomes_table(trials: list[dict]) -> str:
         p = lambda k: f"{100 * k / n:.1f}"  # noqa: E731
         rows.append([a, n, p(c["correct"]), p(c["wrong_action"]), p(c["no_action"]),
                      p(sum(t.get("code") == "TIMEOUT" for t in ts)), p(sum(t.get("code") == "HTTP_503" for t in ts)),
-                     p(sum((t.get("n503") or 0) > 0 for t in ts)), p(sum(bool(t.get("split_utterance")) for t in ts))])
+                     p(sum((t.get("n503") or 0) > 0 for t in ts)), p(sum(bool(t.get("split_utterance")) for t in ts)),
+                     p(sum(bool(t.get("continued")) for t in ts))])
     return table(["arch", "trials", "success %", "wrong action %", "no action (fail) %", "timeout %",
-                  "failed on 503 %", "saw any 503 %", "split speech %"], rows)
+                  "failed on 503 %", "saw any 503 %", "split speech left over %", "joined continuation %"], rows)
 
 
 def latency_table(trials: list[dict]) -> str:
@@ -150,6 +151,36 @@ def bootstrap(diffs: dict[str, list[float]], stat=statistics.median, n: int = 10
         draws.append(stat(vals))
     draws.sort()
     return stat(allv), draws[int(0.025 * n)], draws[int(0.975 * n) - 1]
+
+
+def voice_table(trials: list[dict]) -> str:
+    """Success and latency per synthetic voice (one voice per repeat)."""
+    rows = []
+    for v in sorted({t.get("voice") for t in trials if t.get("voice")}):
+        for a in arches_in(trials):
+            ts = [t for t in trials if t.get("voice") == v and t["arch"] == a]
+            if not ts:
+                continue
+            ok = [t["E2E_ms"] for t in ts if t.get("correct") and t.get("E2E_ms") is not None and is_action_case(t)]
+            rows.append([v, a, len(ts), f"{100 * sum(bool(t.get('correct')) for t in ts) / len(ts):.1f}",
+                         len(ok), fmt(pct(ok, 50)), fmt(pct(ok, 90))])
+    return table(["voice", "arch", "trials", "success %", "n correct actions", "median ms", "P90 ms"], rows) \
+        if rows else "No voice recorded in the trials."
+
+
+def e2e_from_check(t: dict) -> Optional[float]:
+    """Speech end -> action measured from the stricter (earlier) cross-check speech end."""
+    a, b = t.get("speech_end_check_ns"), t.get("t_exec_done_ns")
+    return round((b - a) / 1e6, 1) if a is not None and b is not None and t.get("E2E_ms") is not None else None
+
+
+def sensitivity_table(trials: list[dict]) -> str:
+    rows = []
+    for a in arches_in(trials):
+        ok = [t for t in trials if t["arch"] == a and t.get("correct") and t.get("E2E_ms") is not None]
+        alt = [v for v in (e2e_from_check(t) for t in ok) if v is not None]
+        rows.append([a, len(ok), fmt(pct([t["E2E_ms"] for t in ok], 50)), fmt(pct(alt, 50))])
+    return table(["arch", "n correct", "median (mark)", "median (stricter cross-check end)"], rows)
 
 
 def stage_table(trials: list[dict]) -> str:
@@ -333,6 +364,8 @@ def build(paths: list[Path], out: Path, price_in: Optional[float] = None, price_
           f"{len(trials)} trials. Built from the JSONL only.",
           "", "## Outcomes (all trials)", outcomes_table(trials),
           "", "## Speech end -> action (ms, action cases)", latency_table(trials),
+          "", "## Per voice (one synthetic voice per repeat)", voice_table(trials),
+          "", "## Sensitivity: speech end from the stricter cross-check (ms)", sensitivity_table(trials),
           "", "## Paired difference, sequential minus concurrent (ms)",
           f"Pairs with both correct: {both}; pairs where only one was correct: {one_failed}.",
           f"Median: {ci(med)}. Mean: {ci(mean)}. Bootstrap resamples whole cases.",

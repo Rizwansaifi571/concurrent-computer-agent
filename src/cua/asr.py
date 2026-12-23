@@ -56,6 +56,11 @@ class _Bridge(TranscriptEventListener):
         self.revs[uid] = rev
         self.emit(TranscriptEvent(uid, rev, line.text, final, time.perf_counter_ns()))
 
+    def on_line_started(self, e):
+        """New speech began: an event with no text yet (rev 0), so agents can wait for its words."""
+        uid = self.ids.setdefault(e.line.line_id, next(_UTT_IDS))
+        self.emit(TranscriptEvent(uid, 0, "", False, time.perf_counter_ns()))
+
     def on_line_text_changed(self, e):
         if not e.line.is_complete:
             self._send(e.line, False)

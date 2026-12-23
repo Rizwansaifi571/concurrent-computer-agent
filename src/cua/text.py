@@ -132,6 +132,24 @@ def _payload(rest: list[str]) -> Optional[str]:
     return spoken_to_text(" ".join(out)) if out else None
 
 
+# Continuation rule (both architectures). Speech recognition splits a correction spoken after a
+# pause into its own utterance ("Click cancel." + "Now the submit button."). A new utterance that
+# starts within CONT_WINDOW_S of the previous final with one of these words is joined to it.
+# 'now' and 'know' are included because 'no' is often heard that way (practice voice, B1).
+CONTINUATION_STARTS = CORRECTIONS | {"now", "know"}
+CONT_WINDOW_S = 2.0
+HOLD_MAX_S = 1.0   # before executing: wait at most this long for the first words of new speech
+
+
+def is_continuation(s: str) -> bool:
+    w = words(s)
+    return bool(w) and w[0] in CONTINUATION_STARTS
+
+
+def join_continuation(first: str, cont: str) -> str:
+    return f"{first.strip().rstrip('.')}, {cont.strip()}"
+
+
 def supersedes(s: str) -> bool:
     """Shared stale rule (both architectures): a newer transcript event replaces a pending action
     only if it is a new command or a stop, never noise like 'Yeah.' or 'Okay.'."""

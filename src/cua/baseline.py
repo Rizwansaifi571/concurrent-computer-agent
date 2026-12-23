@@ -21,7 +21,7 @@ from .config import Settings, load_api_key
 from .events import EventLog, now_ns
 from .execute import Executor, TargetWindow
 from .llm import Planner
-from .pipeline import DONE, act, ms, plan_final, resolve_instruction, take_shot
+from .pipeline import DONE, act, hold_for_words, ms, plan_final, resolve_instruction, take_shot
 from .safety import EStop
 
 
@@ -86,63 +86,129 @@ class Agent:
         self.log.emit("warmup", total_ms=res.total_ms, error=res.error)
 
     def drain_newer(self, final: TranscriptEvent) -> list[TranscriptEvent]:
-        """Newer transcript events that make the pending action stale: by the shared rule
-        (text.supersedes, also used by the concurrent agent) only a new command or a stop counts."""
-        out = []
-        assert self._q is not None
-        while not self._q.empty():
-            ev = self._q.get_nowait()
-            if (ev.utt_id, ev.rev) != (final.utt_id, final.rev) and text.supersedes(ev.text):
-                out.append(ev)
-        return out
+        return newer_events(self, final)
+
+
+# ---- transcript events after the final we act on (sequential side of the shared rules) ----
+
+def _seen(agent) -> list[TranscriptEvent]:
+    s = getattr(agent, "_seen", None)
+    if s is None:
+        s = agent._seen = []
+    return s
+
+
+def _pull(agent) -> None:
+    """Move queued transcript events into agent._seen, logging them."""
+    seen, tr = _seen(agent), getattr(agent, "_tr", None)
+    while not agent._q.empty():
+        ev = agent._q.get_nowait()
+        seen.append(ev)
+        if tr is not None:
+            agent.log.emit("asr_final" if ev.final else "asr_partial", utt=ev.utt_id, rev=ev.rev, text=ev.text,
+                           t_event_ns=ev.t_ns, **tr)
+
+
+def newer_events(agent, final: TranscriptEvent) -> list[TranscriptEvent]:
+    """Newer events that make the pending action stale. Shared rule (text.supersedes, also used by the
+    concurrent agent): a new command or a stop; plus the start of a continuation (text.is_continuation)."""
+    _pull(agent)
+    return [e for e in _seen(agent) if e.utt_id != final.utt_id and e.t_ns >= final.t_ns
+            and (text.supersedes(e.text) or text.is_continuation(e.text))]
+
+
+def _continuation(agent, final: TranscriptEvent) -> Optional[int]:
+    """Utterance id of new speech that starts within CONT_WINDOW_S of `final` with a continuation word."""
+    first: dict[int, int] = {}
+    for e in _seen(agent):
+        if e.utt_id != final.utt_id and e.t_ns >= final.t_ns:
+            first.setdefault(e.utt_id, e.t_ns)
+    for e in _seen(agent):
+        if e.utt_id in first and first[e.utt_id] - final.t_ns <= text.CONT_WINDOW_S * 1e9 and text.is_continuation(e.text):
+            return e.utt_id
+    return None
+
+
+def _undecided(agent, final: TranscriptEvent) -> bool:
+    """New speech after `final` has started but has no words yet."""
+    _pull(agent)
+    has_words: dict[int, bool] = {}
+    for e in _seen(agent):
+        if e.utt_id != final.utt_id and e.t_ns >= final.t_ns:
+            has_words[e.utt_id] = has_words.get(e.utt_id, False) or bool(text.words(e.text))
+    return not all(has_words.values())
+
+
+async def _final_of(agent, utt_id: Optional[int], timeout_s: float) -> Optional[TranscriptEvent]:
+    """The final transcript of utterance utt_id (None = the first final), or None after timeout_s."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    while True:
+        _pull(agent)
+        for e in _seen(agent):
+            if e.final and (utt_id is None or e.utt_id == utt_id):
+                return e
+        if loop.time() > deadline:
+            return None
+        await asyncio.sleep(0.02)
 
 
 async def run_command(agent: Agent, wav: Path, win: TargetWindow, case: str) -> dict:
     s, log = agent.s, agent.log
     tr = {"case": case, "cmd": uuid.uuid4().hex[:8]}
-    r: dict = {"case": case, "wav": wav.name, "status": None, "code": None, "requests": 0}
+    r: dict = {"case": case, "wav": getattr(wav, "name", str(wav)), "status": None, "code": None, "requests": 0}
     log.emit("cmd_start", wav=str(wav), **tr)
     assert agent._q is not None
     while not agent._q.empty():
         agent._q.get_nowait()
+    agent._seen, agent._tr = [], tr
 
     # 1. Speech: wait for the final transcript
     info = agent.listener.replay_wav(wav)
-    final: Optional[TranscriptEvent] = None
-    try:
-        while final is None:
-            ev = await asyncio.wait_for(agent._q.get(), timeout=20)
-            log.emit("asr_final" if ev.final else "asr_partial", utt=ev.utt_id, rev=ev.rev, text=ev.text,
-                     t_event_ns=ev.t_ns, **tr)
-            if ev.final:
-                final = ev
-    except TimeoutError:
-        r.update(status="FAILED", code="NO_FINAL_TRANSCRIPT")
+    final = await _final_of(agent, None, 20)
     if final is None:
+        r.update(status="FAILED", code="NO_FINAL_TRANSCRIPT")
         return await _finish(agent, r, info, tr)
     r["transcript"], r["t_final_ns"] = final.text, final.t_ns
+    said, cur = final.text, final
 
-    # Stop / confirm rules; a destructive target is only clicked after a separate, later "confirm"
-    # (within 10 s), and the original instruction is then re-planned on a fresh frame.
-    instruction, confirmed, stop = resolve_instruction(agent, final.text)
-    if stop:
-        r.update(status=stop[0], code=stop[1])
-        return await _finish(agent, r, info, tr)
-    if confirmed:
-        r["confirmed_instruction"] = instruction
+    while True:
+        # Stop / confirm rules; a destructive target is only clicked after a separate, later "confirm"
+        # (within 10 s), and the original instruction is then re-planned on a fresh frame.
+        instruction, confirmed, stop = resolve_instruction(agent, said)
+        if stop:
+            r.update(status=stop[0], code=stop[1])
+            break
+        if confirmed:
+            r["confirmed_instruction"] = instruction
 
-    # Frame -> Gemini -> checks -> act -> verify; re-infer once on a fresh frame if the target moved
-    for attempt in (1, 2):
-        shot, rejected = await take_shot(agent, win)
-        if rejected:
-            r.update(status="REJECTED", code=rejected.code, reason=rejected.reason)
+        # Frame -> Gemini -> checks -> act -> verify; re-infer once on a fresh frame if the target moved
+        for attempt in (1, 2):
+            shot, rejected = await take_shot(agent, win)
+            if rejected:
+                r.update(status="REJECTED", code=rejected.code, reason=rejected.reason)
+                break
+            r["requests"] += 1
+            r.setdefault("t_call_used_ns", now_ns())
+            res = await plan_final(agent, win, shot, instruction, tr, "final")
+            if await act(agent, win, shot, res, cur.utt_id, cur.rev, instruction, confirmed, tr, r, attempt,
+                         stale=lambda: newer_events(agent, cur),
+                         hold=lambda: hold_for_words(lambda: _undecided(agent, cur))) == DONE:
+                break
+
+        # Continuation rule: the user went on with a correction or stop before anything was executed.
+        cont = _continuation(agent, cur) if r.get("code") == "STALE_REV" and not r.get("continued") else None
+        if cont is None:
             break
-        r["requests"] += 1
-        r.setdefault("t_call_used_ns", now_ns())
-        res = await plan_final(agent, win, shot, instruction, tr, "final")
-        if await act(agent, win, shot, res, final.utt_id, final.rev, instruction, confirmed, tr, r, attempt,
-                     stale=lambda: agent.drain_newer(final)) == DONE:
+        nxt = await _final_of(agent, cont, 10)
+        if nxt is None:
             break
+        said = text.join_continuation(said, nxt.text)
+        log.emit("continuation", text=nxt.text, joined=said, **tr)
+        for k in ("status", "code", "reason", "newer", "t_call_used_ns", "t_model_done_first_ns", "t_exec_start_ns"):
+            r.pop(k, None)
+        r.update(continued=True, first_transcript=final.text, transcript=said, t_final_ns=nxt.t_ns)
+        cur = nxt
     return await _finish(agent, r, info, tr)
 
 

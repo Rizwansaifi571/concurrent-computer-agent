@@ -6,9 +6,11 @@
     python bench/run_bench.py --name opt-fastpath --cats click --arch concurrent --fast-path
 
 Method (the same for both architectures):
-- Inputs are the trimmed recordings (bench/audio/m3_trimmed, from bench/mark_speech_end.py). Speech
-  end = replay start + your checked mark (marks.csv end_s). The replay feeds 50 ms chunks in real
-  time, each at the start of its 50 ms, so audio reaches the agent up to 50 ms earlier than a mic.
+- Inputs are synthetic speech (bench/make_bench_audio.py): repeat N uses voice vN, the same file for
+  both architectures. Speech end = replay start + the mark computed from the generated audio
+  (manifest.csv end_s; the stricter cross-check end is stored too). The replay feeds 50 ms chunks
+  in real time, each at the start of its 50 ms, so audio reaches the agent up to 50 ms earlier
+  than a mic.
 - For each (case, repeat) both architectures run back to back; which goes first comes from a
   seeded RNG saved in the header. A case with "after <id>" (d02 confirm) runs straight after that
   case in the same architecture, with no reset.
@@ -21,7 +23,7 @@ Method (the same for both architectures):
 - Request cap: stop cleanly before a trial if the milestone ledger + its worst case would pass --cap.
 - Every trial is written as one JSON line the moment it ends. A trial that started but did not end
   (crash, Ctrl+C) is recorded as INTERRUPTED on resume and is not re-run. Resume refuses if the code,
-  settings, cases, marks or plan changed: then the run must be discarded (BENCHMARKS.md rule).
+  settings, cases, audio manifest or plan changed: then the run must be discarded (BENCHMARKS.md rule).
 
 MOVES THE REAL MOUSE AND TYPES, only into our own topmost test window. Do not touch the mouse or
 keyboard while it runs. Emergency stop: Ctrl+Alt+X, or the mouse into the top-left corner.
@@ -62,11 +64,10 @@ from cua.pipeline import ms  # noqa: E402
 
 import ledger  # noqa: E402
 from cases import CASES_FILE, category, load_cases  # noqa: E402
-from mark_speech_end import KEEP_AFTER_S, MARKS, TRIM_DIR, load_marks, read_wav  # noqa: E402
 from run_m1_e2e import focus_text_box, run_concurrent  # noqa: E402
 from test_app import TestApp  # noqa: E402
-from trials import (can_start, check_rpm, judge, landing, make_plan, read_run, resume_mismatch,  # noqa: E402
-                    run_unit, unit_need)
+from trials import (MANIFEST, audio_for, can_start, check_audio, check_rpm, judge, landing,  # noqa: E402
+                    load_manifest, make_plan, read_run, resume_mismatch, run_unit, unit_need)
 
 RESULTS = ROOT / "bench" / "results"
 SETTLE_S = 0.6        # after setup, before the replay (both architectures)
@@ -131,34 +132,10 @@ class Sampler(threading.Thread):
                 "cpu_pct": [round(c) for c in self.cpu], "rss_mb": [round(r) for r in self.rss]}
 
 
-def check_inputs(case_ids: list[str], audio_dir: Path, allow_unchecked: bool) -> list[str]:
-    """Problems that stop the run before it starts: missing or unchecked marks, stale trims."""
-    marks, problems = load_marks(), []
-    for cid in case_ids:
-        m, wav, orig = marks.get(cid), audio_dir / f"{cid}.wav", MARKS.parent / f"{cid}.wav"
-        if not orig.exists():
-            problems.append(f"{cid}: recording missing ({orig})")
-            continue
-        if not m:
-            problems.append(f"{cid}: no row in {MARKS} (run bench/mark_speech_end.py)")
-            continue
-        if not allow_unchecked and m.get("checked", "").strip().lower() != "yes":
-            problems.append(f"{cid}: mark not checked (set checked=yes in {MARKS.name} after review)")
-        if not wav.exists():
-            problems.append(f"{cid}: trimmed WAV missing (run bench/mark_speech_end.py)")
-            continue
-        x, sr = read_wav(wav)
-        full = float(m["duration_s"])
-        want = min(full, float(m["end_s"]) + KEEP_AFTER_S)
-        if abs(len(x) / sr - want) > 0.002:
-            problems.append(f"{cid}: trimmed WAV is {len(x) / sr:.3f} s, marks say {want:.3f} s (re-run marking)")
-    return problems
-
-
 class Bench:
     def __init__(self, a: argparse.Namespace, out: Path, header: dict, cases: dict[str, dict]):
         self.a, self.out, self.header, self.cases = a, out, header, cases
-        self.marks = load_marks()
+        self.manifest = load_manifest()
         self.ledgered = 0   # planner.sent already written to the ledger
 
     def write(self, row: dict) -> None:
@@ -228,14 +205,14 @@ class Bench:
         self.app.send(f"move {button} 0")
 
     async def trial(self, cid: str, rep: int, arch: str, order: int, fresh: bool, orch) -> dict:
-        case, agent, mark = self.cases[cid], self.agent, self.marks[cid]
-        end_s = float(mark["end_s"])
-        wav = Path(self.a.audio_dir) / f"{cid}.wav"
+        case, agent = self.cases[cid], self.agent
+        file, end_s, check_s, voice = audio_for(self.manifest, cid, rep)
+        wav = ROOT / file
         status, setup_events, mover = await self.setup(case, fresh)
         base = {"type": "trial", "run": self.header["name"], "case": cid, "cat": category(cid), "rep": rep,
                 "arch": arch, "order": order, "say": case["say"], "expect": case["expect"],
                 "wall": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"),
-                "mark_end_s": end_s, "plugged": getattr(psutil.sensors_battery(), "power_plugged", None)}
+                "voice": voice, "wav": file, "mark_end_s": end_s, "check_end_s": check_s, "plugged": getattr(psutil.sensors_battery(), "power_plugged", None)}
         if status != "ok":
             return {**base, "status": "SETUP_FAILED", "code": status, "correct": False, "setup_events": setup_events}
         names_wait_ms = None
@@ -279,11 +256,12 @@ class Bench:
         info = box.get("info")
         t0 = info.t0_ns if info else None
         se = t0 + int(end_s * 1e9) if t0 else None
+        se_check = t0 + int(check_s * 1e9) if t0 else None
         moved = next((e for e in events if e["ev"] == "moved"), None)
         j = judge(case, setup_events, events)
         r = {k: v for k, v in r.items() if k not in ("case", "arch")}
         row = {**base, **r, **j, "setup_events": setup_events, "events": events,
-               "t_replay_start_ns": t0, "speech_end_ns": se, "speech_end_energy_ns": r.get("speech_end_est_ns"),
+               "t_replay_start_ns": t0, "speech_end_ns": se, "speech_end_check_ns": se_check, "speech_end_energy_ns": r.get("speech_end_est_ns"),
                "F_ms": ms(se, r.get("t_final_ns")), "S_ms": ms(se, r.get("t_call_used_ns")),
                "E2E_ms": ms(se, r.get("t_exec_done_ns")) if r.get("status") == "EXECUTED" else None,
                "E2E_ui_ms": ms(se, j["t_first_ui_event_ns"]),
@@ -397,13 +375,11 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=20261225)
     p.add_argument("--hedge", type=int, default=0, metavar="MS", help="optional mode (concurrent only)")
     p.add_argument("--fast-path", action="store_true", help="optional mode (concurrent only)")
-    p.add_argument("--rpm", type=int, default=30, help="pacing limit, requests per minute")
+    p.add_argument("--rpm", type=int, default=15, help="pacing limit, requests per minute")
     p.add_argument("--cap", type=int, default=ledger.CAP, help="milestone request cap (ledger total)")
-    p.add_argument("--account-tier", default="not recorded", help="your Gemini API tier, for the header")
-    p.add_argument("--audio-dir", default=str(TRIM_DIR))
+    p.add_argument("--account-tier", default="not given", help="your Gemini API tier, for the header")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--allow-dirty", action="store_true", help="pilot only: uncommitted code changes allowed")
-    p.add_argument("--allow-unchecked", action="store_true", help="pilot only: marks not yet checked")
     a = p.parse_args()
 
     all_cases = load_cases()
@@ -425,7 +401,7 @@ def main() -> None:
         dataclasses.replace(Settings(), hedge_after_ms=a.hedge or None, fast_path=a.fast_path)))
     if rpm_problem:
         sys.exit("NOT STARTED: " + rpm_problem)
-    problems = check_inputs(ids, Path(a.audio_dir), a.allow_unchecked)
+    problems = check_audio(ids, a.repeats, load_manifest())
     if problems:
         sys.exit("NOT STARTED:\n  " + "\n  ".join(problems))
     dirty = bool(git("status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude)bench/results"))
@@ -437,11 +413,12 @@ def main() -> None:
               "tag": git("describe", "--tags", "--exact-match") or None, "dirty": dirty,
               "settings": {k: str(v) for k, v in dataclasses.asdict(s).items()}, "seed": a.seed, "plan": plan,
               "n_trials": sum(len(u["cases"]) * len(u["order"]) for u in plan),
-              "cases_sha": sha(CASES_FILE), "marks_sha": sha(MARKS), "audio_dir": a.audio_dir,
+              "cases_sha": sha(CASES_FILE), "manifest_sha": sha(MANIFEST),
+              "voices": {f"repeat {r}": load_manifest()[(f"v{r}", ids[0])]["voice"] for r in range(1, a.repeats + 1)},
               "rpm": a.rpm, "cap": a.cap, "account_tier": a.account_tier,
               "created": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
               "power": power_state(), "versions": versions(), "cpu_count": psutil.cpu_count(),
-              "ledger_at_start": ledger.used(), "timing_note": "speech end = replay start + checked mark; "
+              "ledger_at_start": ledger.used(), "timing_note": "speech end = replay start + mark from the generated audio; "
               "action = SendInput returned; replay chunks reach the agent up to 50 ms earlier than a mic"}
     out = RESULTS / f"{a.name}.jsonl"
     old, done, interrupted = read_run(out)

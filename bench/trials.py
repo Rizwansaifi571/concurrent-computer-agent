@@ -128,7 +128,7 @@ def read_run(path: Path) -> tuple[Optional[dict], dict[tuple, dict], set[tuple]]
 
 def resume_mismatch(old: dict, new: dict) -> list[str]:
     """Fields that must not change within one run (code, settings, cases, marks, plan)."""
-    keys = ("commit", "dirty", "settings", "seed", "plan", "cases_sha", "marks_sha", "mode")
+    keys = ("commit", "dirty", "settings", "seed", "plan", "cases_sha", "manifest_sha", "mode")
     return [k for k in keys if old.get(k) != new.get(k)]
 
 
@@ -160,3 +160,34 @@ async def run_unit(case_ids: list[str], pace, run_one) -> bool:
         if not await run_one(i, cid):
             return False
     return True
+
+
+# ---- synthetic audio: one voice per repeat (bench/make_bench_audio.py) ----
+
+MANIFEST = Path(__file__).resolve().parents[1] / "bench" / "audio" / "synth" / "manifest.csv"
+
+
+def load_manifest(path: Path = MANIFEST) -> dict[tuple[str, str], dict]:
+    import csv
+    with open(path, encoding="utf-8", newline="") as f:
+        return {(r["set"], r["id"]): r for r in csv.DictReader(f)}
+
+
+def audio_for(manifest: dict, case_id: str, rep: int) -> tuple[str, float, float, str]:
+    """(file, speech end s, cross-check end s, voice) for a case in repeat rep: voice v<rep>.
+    The same for both architectures."""
+    row = manifest[(f"v{rep}", case_id)]
+    return row["file"], float(row["end_s"]), float(row["check_end_s"]), row["voice"]
+
+
+def check_audio(case_ids: list[str], repeats: int, manifest: dict) -> list[str]:
+    root = MANIFEST.parents[3]
+    problems = []
+    for rep in range(1, repeats + 1):
+        for cid in case_ids:
+            row = manifest.get((f"v{rep}", cid))
+            if row is None:
+                problems.append(f"{cid}: no audio for repeat {rep} (voice v{rep}) in {MANIFEST.name}")
+            elif not (root / row["file"]).exists():
+                problems.append(f"{cid}: file missing {row['file']}")
+    return problems

@@ -1,43 +1,84 @@
 # Benchmarks
 
+**Benchmark speech is synthetic (3 voices). Real voices, accents and background noise were not measured.**
+
 Sequential baseline vs concurrent agent, same model (`gemini-3.5-flash-lite`), same speech
 model, same checks, against our own test window. Results: **not measured yet**.
 
-## Choices made before the benchmark, and how they were made
+## Speech used
 
-Every setting below applies to **both** architectures. Each rule was written down before its
-result was looked at.
+All speech was generated on this laptop with Moonshine's text-to-speech, using Kokoro voices
+(Kokoro-82M, Apache-2.0, huggingface.co/hexgrad/Kokoro-82M; the voices are in the same release
+and none of the four is one of its CC-BY exceptions). Voices were chosen before any result was seen:
 
-### Speech settings (Moonshine)
+| use | voice | accent |
+|---|---|---|
+| benchmark repeat 1 | kokoro_am_michael | US male |
+| benchmark repeat 2 | kokoro_bf_emma | UK female |
+| benchmark repeat 3 | kokoro_bm_george | UK male |
+| practice only (choosing settings) | kokoro_af_heart | US female |
 
-- The decode cadence (`transcription_interval` 0.1 s, `update_interval` 0.1 s) and the first
-  VAD setting were chosen earlier on 5 synthetic recordings and 3 older voice recordings
-  (`bench/asr_sweep.py`, `logs/asr_sweep.jsonl`).
-- **Disclosure:** the final `vad_window_duration` is chosen in step B1 **using the 25 benchmark
-  recordings themselves**. That is a choice made on the test data, so it may suit these
-  recordings slightly better than new speech. To limit this, the rule was fixed in advance:
-  the shortest setting (0.25, 0.35, 0.5 or the default) with no split correction or stop
-  sentence; if two are within 50 ms on F, the longer one. The rule looks only at speech
-  recognition (splits, accuracy, F, S), never at benchmark latency or success.
+- Every case in a repeat uses that repeat's voice; both architectures replay the same file.
+- A 350 ms pause before "no", "sorry" and "actually" when they start a spoken correction (a comma
+  before them in the script; "type no problem" has none). 0.3 s of silence before, 1.5 s after.
+- Speech end (the mark) is computed from the generated audio: the end of the last sound within
+  45 dB of the loudest part. A second estimate (`bench/mark_speech_end.estimate`) is stored too.
+  In 5 of 75 files they differ by 80-130 ms (faint tails); in most files by 20-50 ms. The report
+  shows latency from both, so this can be checked.
+- Files are never regenerated or swapped because they were misheard.
+- The practice voice was also the voice used during development (including the prompt change
+  below), which is why it is not a benchmark voice.
+
+## Choices made before the benchmark, and how
+
+All settings apply to **both** architectures. None was chosen using the benchmark audio: every
+check below ran only on the practice voice, with 24 sentences that are not in the benchmark
+(9 plain; 5 corrections or stops, each with 350, 500 and 700 ms pauses).
+
+### Speech end-of-utterance setting (VAD)
+
+Rule, fixed in advance: the shortest `vad_window_duration` (0.25, 0.35, 0.5 or the default) with
+no split correction or stop sentence; if two are within 50 ms on F, the longer one.
+
+Result (`bench/asr_sweep.py --practice --stage b1`, `logs/asr_sweep.jsonl`): **every** setting
+split all 15 paused sentences into two utterances, so no candidate met the rule. Accuracy was the
+same (21/24), so the tie was decided on F: 0.25 s (median F 312 ms) vs 0.35 s (364 ms, more than
+50 ms slower). **Kept: 0.25 s** (unchanged). Longer windows were tried only as a diagnostic:
+1.0 s still split 5/15 and started to drop first words ("type good morning" -> "Good morning.");
+1.5 s split none but lost words in every sentence.
+
+### Split corrections: the continuation rule
+
+Because speech recognition splits a correction at the pause ("Click cancel." + "Now the submit
+button."), both agents would act on the first part. One rule was added for both, after asking:
+
+- A new utterance that starts within 2 s of the previous final, with a correction or stop word
+  (no, wait, actually, sorry, stop, cancel, and "now"/"know", which is how "no" was heard on the
+  practice voice), is joined to the previous one. Anything not yet executed is cancelled and the
+  joined text is planned again on a fresh frame.
+- Just before executing, if new speech has started but has no words yet, the agent waits (at
+  most 1 s) for its first words.
+- An action already executed is not undone. An agent that acts before the user goes on can still
+  act on the first part; that is measured, not hidden.
+
+Practice check (offline, speech only): 15/15 paused practice sentences became one instruction;
+new speech was detected 260-730 ms after the first part's final.
 
 ### Keyterms (bias towards the control names)
 
-In a live test the speech model heard "cancer" for "cancel". Moonshine can bias decoding
-towards given words (`set_keyterms`). Whether to use it is judged **only on separate practice
-recordings** (`bench/audio/dev_*.wav`), never on the 25 benchmark recordings, with
-`bench/keyterm_check.py`: keyterms = the visible control names, turned on only if they fix at
-least one practice recording and make none worse. Decision: **not made yet**.
+In a live test "cancel" was heard as "cancer". Rule, fixed in advance: turn on Moonshine
+`set_keyterms` with the visible control names only if it fixes at least one practice sentence and
+makes none worse (`bench/keyterm_check.py`). Result: fixed 0, worse 0. **Off.**
 
 ### Prompt
 
 The system prompt line "If the user names more than one control, they mean the LAST one named
 (speech recognition may mishear 'no' as 'know')" was added after a synthetic test failed on
-"click the red, no, the blue button" (CHALLENGES.md #18). It is the same for both
-architectures and was frozen before the benchmark.
+"click the red, no, the blue button" (CHALLENGES.md #18). Same for both architectures.
 
 ## Method
 
-To be completed before the run: setup, probe rule, run rules, limitations.
+To be completed before the run: probe rule, run rules, limitations.
 
 ## Results
 

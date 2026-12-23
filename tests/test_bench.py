@@ -320,3 +320,37 @@ def test_keyterm_rule_needs_a_fix_and_no_new_error():
     assert decide([fix, same]) == (True, 1, 0)
     assert decide([fix, worse]) == (False, 1, 1)
     assert decide([same, same]) == (False, 0, 0)
+
+
+# ---- one synthetic voice per repeat ----
+
+def test_repeat_n_uses_voice_n_and_both_architectures_get_the_same_file():
+    from trials import audio_for, load_manifest
+    man = load_manifest()
+    for rep in (1, 2, 3):
+        f, end, check, voice = audio_for(man, "x01_red_no_blue", rep)
+        assert f.endswith(f"/v{rep}/x01_red_no_blue.wav") and end > 0.3 and check > 0
+        assert audio_for(man, "x01_red_no_blue", rep) == (f, end, check, voice)  # same for either architecture
+    assert len({audio_for(man, "c01_click_save", r)[3] for r in (1, 2, 3)}) == 3  # three different voices
+
+
+def test_missing_audio_stops_the_run():
+    from trials import check_audio, load_manifest
+    man = load_manifest()
+    assert check_audio(["c01_click_save"], 3, man) == []
+    assert check_audio(["c01_click_save"], 4, man)  # there is no voice 4
+    man2 = {k: v for k, v in man.items() if k != ("v2", "c01_click_save")}
+    assert any("v2" in p for p in check_audio(["c01_click_save"], 3, man2))
+
+
+def test_report_shows_results_per_voice():
+    trials = [fake("a", 1, "sequential", 1000, voice="kokoro_am_michael"),
+              fake("a", 2, "sequential", 0, correct=False, voice="kokoro_bf_emma")]
+    t = report.voice_table(trials)
+    assert "kokoro_am_michael" in t and "kokoro_bf_emma" in t and "100.0" in t and "0.0" in t
+
+
+def test_report_latency_sensitivity_to_the_stricter_speech_end():
+    t = fake("a", 1, "concurrent", 1000, speech_end_ns=2_000_000_000, speech_end_check_ns=1_950_000_000,
+             t_exec_done_ns=3_000_000_000)
+    assert report.e2e_from_check(t) == 1050.0
