@@ -177,3 +177,23 @@ def test_2b_a_correction_word_fused_by_speech_recognition_still_counts():
     assert kind == "join"
     steps, _ = split_local(joined)
     assert steps[0].url.endswith("search_query=lofi+music")
+
+
+def test_3b_early_start_waits_until_the_partial_text_is_stable():
+    import asyncio
+    from cua.skydive_run import Debounce
+    fired = []
+
+    async def main():
+        d = Debounce(0.15, fired.append)
+        d.feed("Play the game.")
+        await asyncio.sleep(0.05)
+        d.feed("Play the first")       # changed before 150 ms: the first one never starts
+        await asyncio.sleep(0.05)
+        d.feed("Play the first video")
+        await asyncio.sleep(0.25)      # stable for 150 ms: starts once
+        d.feed("Click save")
+        d.cancel()                     # the final arrived: nothing pending starts
+        await asyncio.sleep(0.25)
+    asyncio.run(main())
+    assert fired == ["Play the first video"]

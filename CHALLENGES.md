@@ -377,3 +377,18 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
 - **Google multi-step ("click the search box, type ..., press enter") not achieved.** 4 tries:
   2 Gemini timeouts (6 s), 1 HTTP 503, 1 repeated click (prompt now says never repeat the last
   action). The model side was mostly the API being slow on 23 Dec.
+
+## 28. Skydive round 2: noise, corrections, early start, local controls (23 Dec, synthetic speech)
+- **Noise filter works:** chatter ("I really love this song...", "Thanks for watching.") and a
+  misheard "Pies" were ignored with 0 requests. Limit: a short line that starts with a command
+  verb ("play it again") would still count; long lines (> 12 words) never do.
+- **Fused correction word.** "Search YouTube for jazz, no, lo-fi music" was heard as two parts,
+  "Search YouTube for Jazz." + "NoloFi Music": the recogniser glued "no" to the next word, so it
+  was not seen as a correction and the jazz search ran. Fix: `split_correction_start` (test).
+  After it: joined, the jazz search was cancelled before running, only lo-fi was searched.
+- **Early start wastes calls (open, 3 runs).** Partials change after being stable for 150 ms
+  ("Play the game." -> "Play the first video."), so 1-2 early calls per command were cancelled
+  (each still costs a request). Used once (hedged run). The 150 ms stability wait (test) reduced
+  but did not remove it. Not solved: stopped after 3 runs.
+- **Stale check** (area diff and control name before a click) passed every live click
+  (area diff 0.0); a stale case was not produced live, only in tests.
