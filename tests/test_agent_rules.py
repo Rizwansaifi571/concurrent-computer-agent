@@ -1,5 +1,7 @@
 """Agent rules without API calls or real input: schema, crop mapping, expiry, text matching,
 correction words, window restriction, emergency stop, policy."""
+import asyncio
+
 import pytest
 from pydantic import ValidationError
 
@@ -160,3 +162,77 @@ def test_closed_or_invalid_window_is_rejected_as_window_gone():
     from cua.execute import TargetWindow
     v = TargetWindow(hwnd=0x7FFFFFF0, pid=1).visible()  # no such window: must not raise
     assert not v.ok and v.code == "WINDOW_GONE"
+
+
+def test_estop_reports_each_stop_once_hotkey_and_corner():
+    seen = []
+    pos = {"p": (800, 600)}
+    e = EStop(lambda: pos["p"], lambda: (0, 0))
+    e.on_trigger = seen.append
+    e.trigger("hotkey Ctrl+Alt+X")
+    e.trigger("hotkey Ctrl+Alt+X")   # already latched: not reported again
+    assert seen == ["hotkey Ctrl+Alt+X"]
+    e.rearm()
+    pos["p"] = (1, 1)
+    e.check()
+    e.check()
+    assert seen == ["hotkey Ctrl+Alt+X", "cursor in top-left corner"]
+
+
+def test_agent_writes_every_emergency_stop_to_its_log(tmp_path, monkeypatch):
+    import json
+    from cua import baseline
+    from cua.config import Settings
+    from cua.events import EventLog
+
+    class Dummy:
+        def __init__(self, *a, **k):
+            pass
+    for name in ("FrameSource", "Executor", "Planner", "SpeechListener"):
+        monkeypatch.setattr(baseline, name, Dummy)
+    monkeypatch.setattr(baseline, "load_api_key", lambda: "x")
+    monkeypatch.setattr(baseline.winapi, "HotkeyThread", Dummy)
+    log = EventLog(tmp_path / "l.jsonl", "t")
+    agent = baseline.Agent(Settings(), log)
+    agent.estop.trigger("hotkey Ctrl+Alt+X")
+    log.close()
+    rows = [json.loads(line) for line in open(tmp_path / "l.jsonl", encoding="utf-8")]
+    assert [(r["event"], r["reason"]) for r in rows] == [("estop", "hotkey Ctrl+Alt+X")]
+
+
+def test_startup_self_test_stop_is_logged_as_self_test_even_if_the_log_write_is_late(tmp_path, monkeypatch):
+    """The hotkey thread latches first and logs just after; start() must not re-arm in between."""
+    import json
+    import threading
+    import time
+    from cua import baseline
+    from cua.config import Settings
+    from cua.events import EventLog
+
+    class Dummy:
+        def __init__(self, *a, **k):
+            self.ready, self.registered = threading.Event(), True
+            self.ready.set()
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+    for name in ("FrameSource", "Executor", "Planner", "SpeechListener"):
+        monkeypatch.setattr(baseline, name, Dummy)
+    monkeypatch.setattr(baseline, "load_api_key", lambda: "x")
+    monkeypatch.setattr(baseline.winapi, "HotkeyThread", Dummy)
+    log = EventLog(tmp_path / "l.jsonl", "t")
+    agent = baseline.Agent(Settings(), log)
+
+    def late_hotkey():  # what EStop.trigger does on the hotkey thread, with a slow moment in between
+        agent.estop.reason = "hotkey Ctrl+Alt+X"
+        agent.estop._flag.set()
+        time.sleep(0.1)
+        agent.estop.on_trigger("hotkey Ctrl+Alt+X")
+    agent.hotkey.post_test_hotkey = lambda: threading.Thread(target=late_hotkey).start()
+    asyncio.run(agent.start())
+    time.sleep(0.2)
+    log.close()
+    rows = [json.loads(line) for line in open(tmp_path / "l.jsonl", encoding="utf-8")]
+    stops = [r for r in rows if r["event"] == "estop"]
+    assert len(stops) == 1 and stops[0]["selftest"] is True
+    assert not agent.estop.check()  # re-armed after the self-test

@@ -10,6 +10,7 @@ top-left corner, or a spoken "stop"/"cancel".
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -31,6 +32,9 @@ class Agent:
     def __init__(self, settings: Settings, log: EventLog, strict_expiry: bool = False):
         self.s, self.log, self.strict_expiry = settings, log, strict_expiry
         self.estop = EStop(winapi.cursor_pos, lambda: winapi.virtual_rect()[:2])
+        self._selftest = False
+        self._estop_logged = threading.Event()
+        self.estop.on_trigger = self._on_estop
         self.hotkey = winapi.HotkeyThread(lambda: self.estop.trigger("hotkey Ctrl+Alt+X"))
         self.capture = FrameSource()
         self.executor = Executor(self.estop)
@@ -52,6 +56,10 @@ class Agent:
         if self._loop and self._q:
             self._loop.call_soon_threadsafe(self._q.put_nowait, ev)
 
+    def _on_estop(self, reason: str) -> None:  # any thread; the stop is already latched
+        self.log.emit("estop", reason=reason, selftest=self._selftest)
+        self._estop_logged.set()
+
     async def start(self) -> None:
         self._loop, self._q = asyncio.get_running_loop(), asyncio.Queue()
         self.hotkey.start()
@@ -59,6 +67,8 @@ class Agent:
         if not self.hotkey.registered:
             raise RuntimeError("could not register the emergency-stop hotkey Ctrl+Alt+X")
         # Self-test: a WM_HOTKEY delivered to the hotkey thread must latch the stop.
+        self._selftest = True
+        self._estop_logged.clear()
         self.hotkey.post_test_hotkey()
         for _ in range(50):
             if self.estop.check():
@@ -66,7 +76,9 @@ class Agent:
             await asyncio.sleep(0.02)
         if not self.estop.check():
             raise RuntimeError("emergency stop self-test failed")
+        await asyncio.to_thread(self._estop_logged.wait, 2)  # logged as the self-test before re-arming
         self.estop.rearm()
+        self._selftest = False
         self.capture.start()
         self.log.emit("agent_ready", estop_selftest="passed", hotkey="Ctrl+Alt+X")
 

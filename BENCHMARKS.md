@@ -102,8 +102,37 @@ stopped for that reason, not because of its results. 42 trials had finished, 1 w
 from zero with a new probe, at the same tag (same code, voices and settings), and is not resumed.
 
 Note: the harness did not stop with its clean "EMERGENCY STOP" message. Both sessions ended with
-a crash because the test app had already closed, and no emergency-stop event was logged.
-Why is not known yet.
+a crash because the test window had been closed (the user closed it); the next trial's setup
+could not reach the test app. "No emergency stop logged" proved nothing then: a stop was not
+written to the event log at all, only seen later as an ESTOP result or console message.
+
+### Emergency stop check and the tag move (before the restart)
+
+- **Fix:** every emergency stop is now written to the event log once, as an `estop` event with its
+  reason (hotkey or corner) and whether it was the startup self-test (`src/cua/safety.py`
+  `EStop.on_trigger`, `src/cua/baseline.py` `Agent._on_estop`). Start-up now waits until the
+  self-test's stop is logged before re-arming, so a self-test stop can never be logged as a real
+  one (a race found during the live check). Three tests in `tests/test_agent_rules.py`, each
+  failing first. Nothing else in the agents, prompt, settings, scoring or voices changed.
+- **Live check** (`scripts/estop_check.py`, no Gemini, no trials; 23 Dec 2026):
+  - Ctrl+Alt+X with the test window active: detected and logged every time (4 of 4); the stop
+    latched within one 5-15 ms polling step of the keys being seen, and the next pre-input
+    check refused within 4-16 ms.
+  - Ctrl+Alt+X with another window active (a non-VS Code window, twice): detected and logged.
+  - Ctrl+Alt+X with VS Code itself active at the moment of the press: **not verified** (focus
+    had moved to another window by the time of each press).
+  - Mouse to the top-left corner: **not verified live** (in the tries the cursor never came
+    within 5 px of the corner; closest (525, 227)). The corner rule is covered by unit tests.
+- **Tag:** `bench-v1` was moved to the commit with this fix, because code changed. No benchmark
+  data existed at the new code; the aborted run above used the old tag.
+
+### Rules for the restart
+
+- Request cap for this milestone raised to **450** (`--cap 450`) so the main run and both optional
+  modes fit (112 used before the restart). The run still stops cleanly before passing the cap.
+- Never resume after an emergency stop: the run is then discarded and started again from zero.
+- If the run crashes for another reason, resume once with `--resume` and record it here. If it
+  crashes a second time, stop and wait for the user.
 
 ## Method
 

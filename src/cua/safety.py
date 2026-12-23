@@ -136,11 +136,13 @@ class EStop:
         self._flag = threading.Event()
         self.reason = ""
         self._cursor, self._origin, self._corner = cursor, origin, corner_px
+        self.on_trigger: Callable[[str], None] = lambda reason: None  # e.g. write it to the event log
 
     def trigger(self, reason: str) -> None:
         if not self._flag.is_set():
             self.reason = reason
             self._flag.set()
+            self.on_trigger(reason)  # once per stop, from whichever thread noticed it
 
     def rearm(self) -> None:
         self.reason = ""
