@@ -72,6 +72,7 @@ LABEL = {"browser": "Chrome" if BROWSER_EXE else "browser", "calculator": "Calcu
 EDGE_PATHS = [Path(os.environ.get(v, d)) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
               for v, d in (("ProgramFiles(x86)", r"C:\Program Files (x86)"), ("ProgramFiles", r"C:\Program Files"))]
 NOTES = ROOT / ".skydive" / "notes"  # the agent's own empty Notepad files (git-ignored)
+AUDIO = ROOT / ".skydive" / "audio"  # --save-audio: command clips + what was heard (git-ignored, never uploaded)
 
 user32, kernel32, dwmapi = winapi.user32, winapi.kernel32, winapi.dwmapi
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -612,6 +613,7 @@ class Skydive:
         self.github_user: Optional[str] = None
         self.note: Optional[Path] = None         # the agent's own Notepad file
         self.checklist = panel.state["items"] is not None
+        self.save_audio = False                  # --save-audio
         self.items: list[str] = [""] * len(skydive.CHECKLIST)
         self.watch = Watch(agent, self._stop_from_thread)
         self.watch.start()
@@ -772,6 +774,10 @@ class Skydive:
                        time=f"{r['total_ms'] / 1000:.2f} s", requests=self._req())
         self.log.emit("skydive_result", **r)
         self.results.append(r)
+        if self.save_audio:
+            save_clip(AUDIO, audio, {"said": said, "heard": r.get("heard"), "fuzzy": r.get("fuzzy"),
+                                     "redo_of": r.get("redo_of"), "status": r["status"], "reason": r.get("reason", ""),
+                                     "steps": [x["what"] for x in r["steps"]]})
         print(f"[{r['status']}] {said!r}: {r.get('reason', '')} | {r['total_ms']} ms | "
               f"{r['requests']} requests | steps: {[s['what'] for s in r['steps']]}", flush=True)
 
@@ -1431,6 +1437,18 @@ class Skydive:
         return None
 
 
+def save_clip(folder: Path, audio: Optional[bytes], record: dict) -> None:
+    """--save-audio: one command's clip as a WAV, and a line in heard.jsonl with what was heard.
+    Local only (.skydive/ is git-ignored); nothing here is ever committed or uploaded."""
+    if not audio:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"{dt.datetime.now():%Y%m%d-%H%M%S-%f}.wav"
+    (folder / name).write_bytes(audio)
+    with open(folder / "heard.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"file": name, "wall": dt.datetime.now().isoformat(timespec="seconds"), **record}) + "\n")
+
+
 def model_trace(attempt: int) -> dict:
     """Trace fields for a click-model call (logged with every retry, so no engine key names)."""
     return {"skydive": True, "sky_attempt": attempt}
@@ -1500,6 +1518,7 @@ async def run(a, ledger_add) -> None:
               "Stop: say 'stop', press Escape or move the mouse. Emergency: Ctrl+Alt+X.", flush=True)
         sky.hedge = a.hedge
         sky.github_user = getattr(a, "github_user", None)
+        sky.save_audio = getattr(a, "save_audio", False)
         hint: dict = {"end_ns": None}  # --speak: the speech end of the file being replayed
 
         async def consume() -> None:
@@ -1521,7 +1540,7 @@ async def run(a, ledger_add) -> None:
                     await asyncio.sleep(float(pause.group(1)))
                     continue
                 if a.speak:  # synthetic speech through the real speech recogniser
-                    wav, end_s = synth(cmd)
+                    wav, end_s = synth(cmd, voice=getattr(a, "voice", "male"))
                     info = agent.listener.replay_wav(wav)
                     while not info.t0_ns:
                         await asyncio.sleep(0.005)
