@@ -273,107 +273,45 @@ def notepad_text(hwnd: int) -> str:
     return ""
 
 
+_PLAYER: dict[int, object] = {}  # browser window -> its player's Play/Pause button (found once)
+_PLAYER_NAME = re.compile(r"(Pause|Play)( \(k\))?")
+
+
 def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
     """In our browser: the player's Play/Pause button name, after pressing the one whose name starts
-    with `press` (UI Automation Invoke, no mouse). None if there is none."""
-    root = auto.ControlFromHandle(hwnd)
-    cond = uia_core._AutomationClient.instance().IUIAutomation.CreatePropertyCondition(
-        auto.PropertyId.ControlTypeProperty, auto.ControlType.ButtonControl)
-    try:
-        arr = root.Element.FindAll(4, cond)
-    except comtypes_error:
-        return None
-    buttons = []
-    for i in range(arr.Length):
+    with `press` (UI Automation Invoke, no mouse). None if there is none. The button is searched for
+    once (slow on a big page) and then only its name is read again (fast)."""
+    c, name = _PLAYER.get(hwnd), None
+    if c is not None:
         try:
-            c = auto.Control.CreateControlFromElement(arr.GetElement(i))
-            buttons.append(((c.Name or "").strip(), c))
-        except (comtypes_error, AttributeError):  # gone while we read it
-            continue
-    main = skydive.player_button([n for n, _ in buttons])
-    if press and main and main.startswith(press):
-        next(c for n, c in buttons if n == main).GetInvokePattern().Invoke()
-    return main
-
-
-def default_browser_exe() -> Optional[str]:
-    """The user's default browser program (from Windows' https association), e.g. 'chrome.exe'."""
-    import winreg
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\Shell\Associations"
-                            r"\UrlAssociations\https\UserChoice") as k:
-            return skydive.progid_exe(winreg.QueryValueEx(k, "ProgId")[0])
-    except OSError:
-        return None
-
-
-def page_document(hwnd: int) -> tuple[Optional[object], str]:
-    """The web page's document in a browser window (the largest one with an address; Edge also has
-    nameless documents in its own toolbar), and its address."""
-    ua = uia_core._AutomationClient.instance().IUIAutomation
-    cond = ua.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, auto.ControlType.DocumentControl)
-    best = (None, "", -1)
-    for _ in range(10):
-        try:
-            arr = auto.ControlFromHandle(hwnd).Element.FindAll(4, cond)
-            for i in range(arr.Length):
-                d = auto.Control.CreateControlFromElement(arr.GetElement(i))
-                try:
-                    url = d.GetValuePattern().Value or ""
-                except (comtypes_error, AttributeError):
-                    url = ""
-                r = d.BoundingRectangle
-                area = r.width() * r.height()
-                if url.startswith("http") and area > best[2]:
-                    best = (d, url, area)
-        except comtypes_error:
-            pass
-        if best[0] is not None:
-            return best[0], best[1]
-        time.sleep(0.2)
-    return None, ""
-
-
-def page_links(hwnd: int, kind: str = "link", buttons: bool = False) -> list[tuple[str, str, object]]:
-    """Links on the page in our browser window, in page order: (name, url, control). 'video' = YouTube
-    videos; 'link' = links that leave the site (search results first), else all links. Read on this
-    laptop with UI Automation; nothing is sent anywhere."""
-    doc, page = page_document(hwnd)
-    if doc is None:
-        return []
-    ua = uia_core._AutomationClient.instance().IUIAutomation
-    cond = ua.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, auto.ControlType.HyperlinkControl)
-    if buttons:
-        cond = ua.CreateOrCondition(cond, ua.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty,
-                                                                     auto.ControlType.ButtonControl))
-    try:
-        arr = doc.Element.FindAll(4, cond)
-    except comtypes_error:
-        return []
-    out, seen = [], set()
-    for i in range(min(arr.Length, 400)):  # page order; the first few hundred are enough
-        try:
-            c = auto.Control.CreateControlFromElement(arr.GetElement(i))
             name = (c.Name or "").strip()
-            r = c.BoundingRectangle
+        except comtypes_error:
+            name = None
+        if not (name and _PLAYER_NAME.fullmatch(name)):
+            c, name = None, None
+    if c is None:
+        doc, _url = page_document(hwnd)
+        root = doc or auto.ControlFromHandle(hwnd)
+        cond = uia_core._AutomationClient.instance().IUIAutomation.CreatePropertyCondition(
+            auto.PropertyId.ControlTypeProperty, auto.ControlType.ButtonControl)
+        try:
+            arr = root.Element.FindAll(4, cond)
+        except comtypes_error:
+            return None
+        buttons = []
+        for i in range(arr.Length):
             try:
-                url = c.GetValuePattern().Value or ""
-            except (comtypes_error, AttributeError):
-                url = ""
-        except (comtypes_error, AttributeError):
-            continue
-        if not name or r.width() <= 0 or r.height() <= 0 or (url and url in seen):
-            continue
-        seen.add(url)
-        out.append((name, url, c))
-    if kind == "video":
-        return [x for x in out if "/watch?v=" in x[1]]
-    if kind == "any":
-        return out
-    from urllib.parse import urlparse
-    host = urlparse(page).netloc
-    away = [x for x in out if urlparse(x[1]).netloc not in ("", host) and "google." not in urlparse(x[1]).netloc]
-    return away or out
+                b = auto.Control.CreateControlFromElement(arr.GetElement(i))
+                buttons.append(((b.Name or "").strip(), b))
+            except (comtypes_error, AttributeError):  # gone while we read it
+                continue
+        name = skydive.player_button([n for n, _ in buttons])
+        if not name:
+            return None
+        c = _PLAYER[hwnd] = next(b for n, b in buttons if n == name)
+    if press and name.startswith(press):
+        c.GetInvokePattern().Invoke()
+    return name
 
 
 def close_matching_tabs(hwnd: int, words: str) -> int:
@@ -1413,7 +1351,11 @@ class Skydive:
         if w is self.mywin:
             await self._my_tab_ok()
         self.win = w
-        links = await self.agent.executor.call(page_links, w.hwnd, st.query or "link", bool(st.name))
+        for _ in range(10):  # the page may still be loading its links
+            links = await self.agent.executor.call(page_links, w.hwnd, st.query or "link", bool(st.name))
+            if links:
+                break
+            await asyncio.sleep(0.3)
         if st.name:
             pick = next((x for x in links if all(t in x[0].lower() for t in text.words(st.name))), None)
         else:
