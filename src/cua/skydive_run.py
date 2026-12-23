@@ -296,25 +296,6 @@ def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
     return main
 
 
-def selected_tab_id(hwnd: int) -> Optional[tuple]:
-    """UI Automation runtime id of the selected tab in a browser window (stable while the tab lives)."""
-    root = auto.ControlFromHandle(hwnd)
-    cond = uia_core._AutomationClient.instance().IUIAutomation.CreatePropertyCondition(
-        auto.PropertyId.ControlTypeProperty, auto.ControlType.TabItemControl)
-    try:
-        arr = root.Element.FindAll(4, cond)
-        for i in range(arr.Length):
-            c = auto.Control.CreateControlFromElement(arr.GetElement(i))
-            try:
-                if c.GetSelectionItemPattern().IsSelected:
-                    return tuple(c.GetRuntimeId())
-            except (comtypes_error, AttributeError):
-                continue
-    except comtypes_error:
-        return None
-    return None
-
-
 def default_browser_exe() -> Optional[str]:
     """The user's default browser program (from Windows' https association), e.g. 'chrome.exe'."""
     import winreg
@@ -756,7 +737,7 @@ class Skydive:
         self.opened: dict[int, str] = {}         # every other window the agent opened: hwnd -> app name
         self.mine = False                        # --my-browser: websites in the user's own default browser
         self.mywin: Optional[TargetWindow] = None
-        self.my_tabs: set = set()                # UI Automation ids of the tabs the agent opened there
+        self.mywins: set[int] = set()            # windows the agent opened in the user's browser (only those)
         self.items: list[str] = [""] * len(skydive.CHECKLIST)
         self.watch = Watch(agent, self._stop_from_thread)
         self.watch.start()
@@ -1087,7 +1068,12 @@ class Skydive:
         elif op == "close_window" and st.app == "this":
             w = self.win if self.win and winapi.is_window(self.win.hwnd) else None
             own = next((k for k, v in self.wins.items() if w and v.hwnd == w.hwnd), None)
-            if own:
+            if w and w.hwnd in self.mywins:
+                user32.PostMessageW(w.hwnd, 0x0010, 0, 0)  # the agent's own window in the user's browser
+                self.mywins.discard(w.hwnd)
+                self.win, self.app = None, ""
+                rec["check"] = ("ok", "closed my window in your browser")
+            elif own:
                 await self.close(own, rec)
             elif w and w.hwnd in self.opened:
                 rec["check"] = await self.close_named(self.opened[w.hwnd], said, confirmed)
@@ -1271,8 +1257,12 @@ class Skydive:
         hits = self._app_windows(name)
         if not hits:
             raise Stopped(f"no open {name} window")
-        own = all(h in self.opened for h, *_ in hits)
-        users_browser = [h for h, pid, _t in hits if _exe(pid).lower() in BROWSER_EXES and not _agent_browser(pid)]
+        if self.mine:
+            hits = [x for x in hits if not (_exe(x[1]).lower() in BROWSER_EXES and not _agent_browser(x[1]))
+                    or x[0] in self.mywins] or hits
+        own = all(h in self.opened or h in self.mywins for h, *_ in hits)
+        users_browser = [h for h, pid, _t in hits if _exe(pid).lower() in BROWSER_EXES and not _agent_browser(pid)
+                         and h not in self.mywins]
         if users_browser and self.mine:
             raise Stopped("I never close your own browser: say 'close this tab' for a tab I opened")
         if not (own or self.full):
@@ -1327,41 +1317,39 @@ class Skydive:
         return "unchecked", f"started {f.name}"
 
     async def open_mine(self, url: str) -> None:
-        """--my-browser: a new tab in the user's default browser (logged in). The tab is remembered
-        by its UI Automation id; the agent only ever acts in tabs it opened there."""
+        """--my-browser: a NEW WINDOW of the user's default browser (their profile, logged in). The agent
+        acts only in windows it opened this way; the user's own windows and tabs are never touched."""
         exe = default_browser_exe()
-        if not exe:
-            raise Stopped("I could not tell which browser is your default one")
-        os.startfile(url)  # a fixed https URL; the default browser opens it in a new tab
-        host = re.sub(r"^https://(www\.)?", "", url).split("/")[0].split(".")[0].lower()
+        path = next((pth for pth in {"msedge.exe": EDGE_PATHS, "chrome.exe": CHROME_PATHS}.get(exe or "", []) if pth.exists()), None)
+        if not path:
+            raise Stopped(f"--my-browser works with Edge or Chrome as the default browser (yours: {exe or 'unknown'})")
+        before = {h for h, *_ in top_windows()}
+        subprocess.Popen([str(path), "--new-window", url], close_fds=True)  # a fixed https URL, never a shell
+        hit = None
         for _ in range(100):
             await asyncio.sleep(0.1)
-            fg = winapi.foreground_hwnd()
-            pid = self._pid(fg) if fg else 0
-            if fg and _exe(pid).lower() == exe and not _agent_browser(pid) and host[:4] in window_title(fg).lower().replace(" ", ""):
+            hit = next(((h, pid) for h, pid, cls, _t in top_windows() if h not in before and cls.startswith("Chrome_WidgetWin")
+                        and _exe(pid).lower() == exe and not _agent_browser(pid)), None)
+            if hit:
                 break
-        else:
-            fg = winapi.foreground_hwnd()
-            pid = self._pid(fg) if fg else 0
-            if not (fg and _exe(pid).lower() == exe and not _agent_browser(pid)):
-                raise Stopped("your browser did not come to the front with the page")
-        tid = await self.agent.executor.call(selected_tab_id, fg)
-        if not tid:
-            raise Stopped("I could not tell which tab I opened, so I won't act in it")
-        self.my_tabs.add(tid)
-        self.mywin = self.win = TargetWindow(fg, pid)
+        if not hit:
+            raise Stopped("your browser did not open a new window")
+        self.mywins.add(hit[0])
+        self.mywin = self.win = TargetWindow(*hit)
         self.app = "your browser"
-        await asyncio.sleep(1.0)  # let the page draw before reading its links
+        host = re.sub(r"^https://(www\.)?", "", url).split("/")[0].split(".")[0].lower()
+        for _ in range(80):  # until the page's title shows (it is read on this laptop only)
+            if host[:4] in window_title(hit[0]).lower().replace(" ", ""):
+                break
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(0.5)
 
     async def _my_tab_ok(self) -> None:
-        if not (self.mywin and winapi.is_window(self.mywin.hwnd)):
-            raise Stopped("no tab of mine is open in your browser")
-        tid = await self.agent.executor.call(selected_tab_id, self.mywin.hwnd)
-        if tid not in self.my_tabs:
-            raise Stopped("the tab in front is not one I opened: I don't touch your other tabs")
+        if not (self.mywin and winapi.is_window(self.mywin.hwnd) and self.mywin.hwnd in self.mywins):
+            raise Stopped("no window of mine is open in your browser")
 
     def _browser_win(self) -> TargetWindow:
-        if self.mine and self.mywin:
+        if self.mine and self.mywin and winapi.is_window(self.mywin.hwnd):
             return self.mywin
         for k in ("browser", "edge"):
             if self.win and self._own(k) and self.win.hwnd == self._own(k).hwnd:
@@ -1375,11 +1363,11 @@ class Skydive:
         """Close the agent's current tab (Ctrl+W in the agent's own browser window, or in the user's
         browser only when the tab in front is one the agent opened)."""
         w = self._browser_win()
+        if w is self.mywin:
+            await self._my_tab_ok()
         self.win = w
         bring_to_front(w.hwnd)
         await self.ready_window()
-        if w is self.mywin:
-            await self._my_tab_ok()
         before = window_title(w.hwnd)
         er = await asyncio.shield(self.agent.executor.call(
             self._input, ModelAction(action="key", keys=["ctrl", "w"], target="tab", conf=1.0), None))
@@ -1400,9 +1388,9 @@ class Skydive:
         """The nth link or video, or one by name, found with UI Automation on this laptop (never a
         screenshot, never keys). Done only when the page really changed."""
         w = self._browser_win()
-        self.win = w
         if w is self.mywin:
             await self._my_tab_ok()
+        self.win = w
         links = await self.agent.executor.call(page_links, w.hwnd, st.query or "link", bool(st.name))
         if st.name:
             pick = next((x for x in links if all(t in x[0].lower() for t in text.words(st.name))), None)
@@ -1418,10 +1406,6 @@ class Skydive:
         for _ in range(60):
             await asyncio.sleep(0.1)
             if window_title(w.hwnd) != before:
-                if w is self.mywin:  # a link may open in a new tab of its own: that one is the agent's too
-                    tid = await self.agent.executor.call(selected_tab_id, w.hwnd)
-                    if tid:
-                        self.my_tabs.add(tid)
                 return "ok", f"page changed: {pick[0][:50]}"
         raise Stopped(f"I pressed '{pick[0][:40]}' but the page did not change")
 
@@ -1539,6 +1523,24 @@ class Skydive:
             rec["fallback"] = "YouTube Music did not play signed out: normal YouTube"
         await self.open(skydive.LocalStep("browser", skydive.search_url("youtube", query), f"search YouTube for {query}"),
                         settle=False)
+        if self.win.hwnd in self.mywins:  # the user's browser: the video link by UI Automation, no mouse
+            vids = []
+            for _ in range(16):
+                vids = await self.agent.executor.call(page_links, self.win.hwnd, "video")
+                if vids:
+                    break
+                await asyncio.sleep(0.5)
+            if not vids:
+                raise Stopped("I found no video in the YouTube results")
+            before = window_title(self.win.hwnd)
+            rec.update(video=vids[0][0][:80])
+            await self.agent.executor.call(lambda: vids[0][2].GetInvokePattern().Invoke())
+            for _ in range(60):
+                await asyncio.sleep(0.1)
+                if window_title(self.win.hwnd) != before:
+                    self.playing = True
+                    return
+            raise Stopped("I pressed the first video but the page did not change")
         hit = await self.agent.executor.call(first_video, self.win.hwnd, 8.0)
         if not hit:
             raise Stopped("I found no normal video in the YouTube results")
@@ -1757,6 +1759,13 @@ class Skydive:
     async def ready_window(self) -> None:
         """Pause while another window is in front; never capture or act then."""
         t, logged = time.monotonic(), False
+        if self.win.hwnd in self.mywins:
+            bring_to_front(self.win.hwnd)
+            for _ in range(20):
+                if winapi.foreground_hwnd() == self.win.hwnd:
+                    return
+                await asyncio.sleep(0.1)
+            raise Stopped("your browser window of mine did not come to the front")
         while True:
             vis = self.win.visible()
             if not vis.ok:
