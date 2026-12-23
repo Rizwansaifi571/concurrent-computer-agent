@@ -1582,9 +1582,22 @@ class Skydive:
             for _ in range(60):
                 await asyncio.sleep(0.1)
                 if window_title(self.win.hwnd) != before:
+                    break
+            else:
+                raise Stopped("I pressed the first video but the page did not change")
+            # Edge may pause a new video by itself (autoplay policy) a few seconds in: wait until it
+            # really plays, pressing Play once if the browser paused it
+            pressed, t_end = False, time.monotonic() + 8
+            while time.monotonic() < t_end:
+                b = await self.agent.executor.call(media_button, self.win.hwnd) or ""
+                if b.startswith("Pause") and time.monotonic() > t_end - 3.5:
                     self.playing = True
                     return
-            raise Stopped("I pressed the first video but the page did not change")
+                if b.startswith("Play") and not pressed:
+                    await self.agent.executor.call(media_button, self.win.hwnd, "Play")
+                    pressed, t_end = True, time.monotonic() + 5
+                await asyncio.sleep(0.2)
+            rec["check"] = ("unchecked", "")
         hit = await self.agent.executor.call(first_video, self.win.hwnd, 8.0)
         if not hit:
             raise Stopped("I found no normal video in the YouTube results")
