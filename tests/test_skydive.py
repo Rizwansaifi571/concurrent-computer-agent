@@ -197,3 +197,24 @@ def test_3b_early_start_waits_until_the_partial_text_is_stable():
         await asyncio.sleep(0.25)
     asyncio.run(main())
     assert fired == ["Play the first video"]
+
+
+def test_r3_1_a_503_retry_on_a_skydive_click_call_does_not_crash_the_log(tmp_path):
+    """Live crash: EventLog.emit() got multiple values for keyword 'attempt' (503 retry log line)."""
+    import asyncio
+    from types import SimpleNamespace
+    from google.genai import errors
+    from cua.config import Settings
+    from cua.events import EventLog
+    from cua.llm import Planner
+    from cua.skydive_run import model_trace
+
+    async def go():
+        p = Planner(Settings(), "not-a-real-key", EventLog(tmp_path / "l.jsonl", "t"))
+
+        async def stream(**_):
+            raise errors.APIError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "busy"}})
+        p.client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content_stream=stream)))
+        return p, await p.plan(b"jpeg", "click", model_trace(2))
+    p, res = asyncio.run(go())
+    assert res.error == "HTTP_503" and p.sent == 2

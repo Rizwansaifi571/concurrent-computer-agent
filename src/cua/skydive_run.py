@@ -613,7 +613,7 @@ class Skydive:
                 if self.agent.planner.sent + self._worst() > self.limit:
                     raise Stopped(f"request limit reached ({self._req()})")
                 self.panel.set(state="thinking", mode="model", requests=self._req())
-                shot = await self._shot_and_plan(goal, history, {"skydive": True, "attempt": attempt})
+                shot = await self._shot_and_plan(goal, history, model_trace(attempt))
             done = await self._act_on(shot, goal, history, confirmed, r, multi, early_used=bool(early and attempt == 1))
             if done != "STALE":
                 return done
@@ -706,6 +706,11 @@ class Skydive:
         finally:
             self.watch.agent_input(px)
         return None
+
+
+def model_trace(attempt: int) -> dict:
+    """Trace fields for a click-model call (logged with every retry, so no engine key names)."""
+    return {"skydive": True, "sky_attempt": attempt}
 
 
 async def plan_call(planner, jpeg: bytes, instruction: str, tr: dict, hedge_ms: int):
