@@ -24,6 +24,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote_plus
 
 import httpx2
 import psutil
@@ -41,7 +42,11 @@ from .execute import TargetWindow
 from .pipeline import hold_for_words
 from .protocol import ModelAction, norm_to_px
 
-PROFILE = ROOT / ".skydive" / "edge-profile"
+CHROME_PATHS = [Path(os.environ.get(v, d)) / "Google" / "Chrome" / "Application" / "chrome.exe"
+                for v, d in (("ProgramFiles", r"C:\Program Files"), ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                             ("LOCALAPPDATA", ""))]
+BROWSER_EXE = next((p for p in CHROME_PATHS if p.exists()), None)  # Chrome if installed, else Edge (below)
+PROFILE = ROOT / ".skydive" / ("chrome-profile" if BROWSER_EXE else "edge-profile")  # agent's own, signed out
 LEDGER = ROOT / "bench" / "results" / "requests_skydive.jsonl"
 DAY_CAP = 140
 INTENT_TIMEOUT_S = 8.0
@@ -61,9 +66,10 @@ SKY_SYSTEM = (
     "down, use 5). For 'key', use names like 'enter', 'space' or 'k'. 'target' is the visible "
     "label of the element (for a video, its title; for a symbol button, its symbol, e.g. '='); never empty."
 )
-LABEL = {"browser": "browser", "calculator": "Calculator", "notepad": "Notepad", "paint": "Paint"}
+LABEL = {"browser": "Chrome" if BROWSER_EXE else "browser", "calculator": "Calculator", "notepad": "Notepad", "paint": "Paint"}
 EDGE_PATHS = [Path(os.environ.get(v, d)) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
               for v, d in (("ProgramFiles(x86)", r"C:\Program Files (x86)"), ("ProgramFiles", r"C:\Program Files"))]
+NOTES = ROOT / ".skydive" / "notes"  # the agent's own empty Notepad files (git-ignored)
 
 user32, kernel32, dwmapi = winapi.user32, winapi.kernel32, winapi.dwmapi
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -81,6 +87,9 @@ user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
 user32.SetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_long)
 user32.SetWindowDisplayAffinity.argtypes = (wintypes.HWND, wintypes.DWORD)
 user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+user32.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
+user32.FindWindowW.restype = wintypes.HWND
+user32.IsIconic.argtypes = (wintypes.HWND,)
 _ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 
@@ -127,7 +136,7 @@ def is_elevated(pid: int) -> bool:
 def _ours_edge(pid: int) -> bool:
     try:
         p = psutil.Process(pid)
-        return p.name().lower() == "msedge.exe" and str(PROFILE).lower() in " ".join(p.cmdline()).lower()
+        return p.name().lower() in ("msedge.exe", "chrome.exe") and str(PROFILE).lower() in " ".join(p.cmdline()).lower()
     except psutil.Error:
         return False
 
@@ -187,7 +196,7 @@ def notepad_tabs(hwnd: int) -> list[str]:
     return [c.Name for c, _ in auto.WalkControl(root, maxDepth=8) if c.ControlTypeName == "TabItemControl"] if root else []
 
 
-def first_video(hwnd: int, timeout_s: float = 8.0) -> Optional[tuple[str, tuple[int, int, int, int], str]]:
+def first_video(hwnd: int, timeout_s: float = 8.0, min_w: int = 200) -> Optional[tuple[str, tuple[int, int, int, int], str]]:
     """UI Automation, no model: the first normal video in a YouTube results page (not a Short, a Mix
     or an ad). Normal search results carry the search's 'pp=' parameter; prefer those."""
     root = auto.ControlFromHandle(hwnd)
@@ -206,12 +215,110 @@ def first_video(hwnd: int, timeout_s: float = 8.0) -> Optional[tuple[str, tuple[
                 continue
             r = c.BoundingRectangle
             if ("/watch?v=" in url and "/shorts/" not in url and "googleadservices" not in url and name
-                    and not name.lower().startswith(("mix", "sponsored")) and r.right - r.left > 200):
+                    and not name.lower().startswith(("mix", "sponsored")) and r.right - r.left > min_w):
                 found.append(("pp=" not in url, name, (r.left, r.top, r.right, r.bottom), url))
         if found:
             return min(found, key=lambda f: f[0])[1:]  # stable: the first pp= result, else the first
         time.sleep(0.3)
     return None
+
+
+def notepad_selected(hwnd: int, file_name: str) -> bool:
+    """Is the agent's own file the selected Notepad tab? Only the selected tab's name is compared;
+    no other tab's text is read."""
+    root = auto.ControlFromHandle(hwnd)
+    for c, _ in auto.WalkControl(root, maxDepth=8) if root else []:
+        if c.ControlTypeName == "TabItemControl":
+            try:
+                if c.GetSelectionItemPattern().IsSelected:
+                    return (c.Name or "").startswith(file_name)
+            except Exception:  # a tab that went away while we looked
+                continue
+    return False
+
+
+def notepad_text(hwnd: int) -> str:
+    """Text of the selected tab (the agent's own file: the caller checks that first)."""
+    root = auto.ControlFromHandle(hwnd)
+    for ctl in (root.DocumentControl(searchDepth=12), root.EditControl(searchDepth=12)):
+        if ctl.Exists(0.5):
+            try:
+                return ctl.GetTextPattern().DocumentRange.GetText(-1)
+            except Exception:
+                return ctl.GetValuePattern().Value
+    return ""
+
+
+def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
+    """In our browser: the player's Play/Pause button name, after pressing the one whose name starts
+    with `press` (UI Automation Invoke, no mouse). None if there is none."""
+    root = auto.ControlFromHandle(hwnd)
+    cond = uia_core._AutomationClient.instance().IUIAutomation.CreatePropertyCondition(
+        auto.PropertyId.ControlTypeProperty, auto.ControlType.ButtonControl)
+    arr = root.Element.FindAll(4, cond)
+    found = None
+    for i in range(arr.Length):
+        c = auto.Control.CreateControlFromElement(arr.GetElement(i))
+        n = (c.Name or "").strip()
+        if re.match(r"(Pause|Play)( \(k\))?$", n):
+            if press and n.startswith(press):
+                c.GetInvokePattern().Invoke()
+                return press
+            found = found or n
+    return found
+
+
+def system_volume(level: Optional[float] = None) -> float:
+    """Default speaker volume through Windows Core Audio: set it (0-1) if given; return it read back."""
+    import comtypes
+    from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+
+    class IAudioEndpointVolume(IUnknown):
+        _iid_ = GUID("{5CDF2C82-841E-4546-9722-0CF74078229A}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "RegisterControlChangeNotify", (["in"], ctypes.c_void_p)),
+            COMMETHOD([], HRESULT, "UnregisterControlChangeNotify", (["in"], ctypes.c_void_p)),
+            COMMETHOD([], HRESULT, "GetChannelCount", (["out"], ctypes.POINTER(ctypes.c_uint))),
+            COMMETHOD([], HRESULT, "SetMasterVolumeLevel", (["in"], ctypes.c_float), (["in"], ctypes.POINTER(GUID))),
+            COMMETHOD([], HRESULT, "SetMasterVolumeLevelScalar", (["in"], ctypes.c_float), (["in"], ctypes.POINTER(GUID))),
+            COMMETHOD([], HRESULT, "GetMasterVolumeLevel", (["out"], ctypes.POINTER(ctypes.c_float))),
+            COMMETHOD([], HRESULT, "GetMasterVolumeLevelScalar", (["out"], ctypes.POINTER(ctypes.c_float)))]
+
+    class IMMDevice(IUnknown):
+        _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
+        _methods_ = [COMMETHOD([], HRESULT, "Activate", (["in"], ctypes.POINTER(GUID)), (["in"], wintypes.DWORD),
+                               (["in"], ctypes.c_void_p), (["out"], ctypes.POINTER(ctypes.POINTER(IUnknown))))]
+
+    class IMMDeviceEnumerator(IUnknown):
+        _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, "EnumAudioEndpoints", (["in"], ctypes.c_int), (["in"], wintypes.DWORD),
+                      (["out"], ctypes.POINTER(ctypes.c_void_p))),
+            COMMETHOD([], HRESULT, "GetDefaultAudioEndpoint", (["in"], ctypes.c_int), (["in"], ctypes.c_int),
+                      (["out"], ctypes.POINTER(ctypes.POINTER(IMMDevice))))]
+
+    comtypes.CoInitialize()
+    en = comtypes.CoCreateInstance(GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), IMMDeviceEnumerator,
+                                   comtypes.CLSCTX_ALL)
+    dev = en.GetDefaultAudioEndpoint(0, 1)  # eRender, eMultimedia
+    vol = dev.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None).QueryInterface(IAudioEndpointVolume)
+    if level is not None:
+        vol.SetMasterVolumeLevelScalar(float(level), None)
+    return float(vol.GetMasterVolumeLevelScalar())
+
+
+def desktop_dir() -> Path:
+    """The real Desktop folder (it may be in OneDrive), from Windows' known-folder list."""
+    from comtypes import GUID
+    out = ctypes.c_wchar_p()
+    hr = ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(GUID("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}")),
+                                                    0, None, ctypes.byref(out))
+    if hr != 0:
+        raise OSError(hr, "SHGetKnownFolderPath(Desktop) failed")
+    try:
+        return Path(out.value)
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(out)
 
 
 def calc_clear_and_read(hwnd: int, clear: bool) -> str:
@@ -241,9 +348,10 @@ class Panel:
     """Always-on-top status panel: never takes focus, clicks pass through it, and it is excluded
     from screen capture, so it is never in a screenshot sent to the model."""
 
-    def __init__(self):
+    def __init__(self, checklist: bool = False):
         self.q: queue.Queue = queue.Queue()
-        self.state = {"heard": "", "state": "starting", "action": "", "time": "", "mode": "", "requests": ""}
+        self.state = {"heard": "", "state": "starting", "action": "", "time": "", "mode": "", "requests": "",
+                      "items": [""] * len(skydive.CHECKLIST) if checklist else None}
         self.hwnd = 0
         self.excluded = False
         self._ready = threading.Event()
@@ -258,7 +366,7 @@ class Panel:
         root = tk.Tk()
         root.overrideredirect(True)
         root.attributes("-topmost", True)
-        w, h = 460, 128
+        w, h = (460, 128) if self.state["items"] is None else (520, 150 + 19 * len(skydive.CHECKLIST))
         root.geometry(f"{w}x{h}+{root.winfo_screenwidth() - w - 12}+{root.winfo_screenheight() - h - 60}")
         lbl = tk.Label(root, justify="left", anchor="nw", font=("Segoe UI", 10), bg="#14161a", fg="#e8e8e8",
                        padx=10, pady=8, wraplength=w - 20)
@@ -279,8 +387,16 @@ class Panel:
             except queue.Empty:
                 pass
             s = self.state
-            lbl.config(text=f"Skydive   [{s['state']}]\nHeard: {s['heard']}\nAction: {s['action']}\n"
-                            f"Time: {s['time']}   {s['mode']}   Requests: {s['requests']}")
+            body = (f"Skydive   [{s['state']}]\nHeard: {s['heard']}\nAction: {s['action']}\n"
+                    f"Time: {s['time']}   {s['mode']}   Requests: {s['requests']}")
+            if s["items"] is not None:
+                ok = sum(m == "ok" for m in s["items"])
+                marks = {"ok": "[x]", "unchecked": "[~]", "failed": "[!]"}
+                notes = {"unchecked": " - done, not checked", "failed": " - failed"}
+                body += f"\n\nChecklist: {ok}/{len(s['items'])} completed\n" + "\n".join(
+                    f"{marks.get(m, '[ ]')} {i + 1}. {t}{notes.get(m, '')}"
+                    for i, (t, m) in enumerate(zip(skydive.CHECKLIST, s["items"])))
+            lbl.config(text=body)
             root.after(100, poll)
         poll()
         root.mainloop()
@@ -472,6 +588,10 @@ class Skydive:
         self.wins: dict[str, TargetWindow] = {}  # windows the agent opened: the only ones it may close
         self.apps: Optional[list[tuple[str, str]]] = None
         self._apps_task = asyncio.create_task(asyncio.to_thread(start_apps))
+        self.github_user: Optional[str] = None
+        self.note: Optional[Path] = None         # the agent's own Notepad file
+        self.checklist = panel.state["items"] is not None
+        self.items: list[str] = [""] * len(skydive.CHECKLIST)
         self.watch = Watch(agent, self._stop_from_thread)
         self.watch.start()
 
@@ -495,6 +615,8 @@ class Skydive:
                                         "sent0": self.agent.planner.sent}
             u["stable"] = Debounce(EARLY_STABLE_S, lambda s, u=u: self._maybe_early(u, s))
         u["words"] = ev.text
+        if skydive.is_stop(ev.text) and self.task and not self.task.done():
+            self._stop("you said stop")  # at once, on the first words, without waiting for the final
         if not ev.final:
             if ev.text.strip():
                 u["stable"].feed(ev.text)
@@ -531,7 +653,7 @@ class Skydive:
         if self.task and not self.task.done():
             return
         p = skydive.resolve_correction(partial)
-        if (u["n"] >= skydive.MAX_EARLY or not skydive.sounds_complete(partial) or skydive.instant(p)
+        if (u["n"] >= skydive.MAX_EARLY or not skydive.sounds_complete(partial) or skydive.quick(p)
                 or skydive.refused_goal(p) or self._local(p) or self.agent.planner.sent + 2 > self.limit):
             return
         u["n"] += 1
@@ -581,8 +703,11 @@ class Skydive:
             self._stop(f"replaced by: {said!r}")
             await asyncio.gather(self.task, return_exceptions=True)
         self.panel.set(heard=said, action="", time="", mode="")
-        if text.is_spoken_stop(said):
-            self.panel.set(state="stopped (you said stop)")
+        if skydive.is_stop(said):
+            ran = bool(self.results) and self.results[-1].get("status") == "STOPPED"
+            self.panel.set(state="stopped everything" if ran else "stopped (nothing was running)")
+            self.tick(14, "ok", "no agent action running")
+            self.log.emit("skydive_stop", said=said, stopped_running=ran)
             return
         confirmed = False
         if text.is_confirm(said):
@@ -622,13 +747,21 @@ class Skydive:
 
     async def _task(self, said: str, t0: int, confirmed: bool, r: dict, early: Optional[IntentCall] = None,
                     audio: Optional[bytes] = None) -> dict:
-        why = skydive.refused_goal(said)
-        if why:
-            raise Stopped(why)
         held = await hold_for_words(self._undecided, max_s=2.5)  # is the user still correcting?
         if held is not None:
             r["held_ms"] = held
         s = skydive.resolve_correction(said)
+        qs = None if early else skydive.quick(s, self.github_user)
+        if qs:  # a clear single command: run at once, no model
+            for st in qs:
+                ok, why = skydive.vet(st, s)
+                if not ok:
+                    raise Stopped(why)
+                await self.step(st, s, r, confirmed, t0)
+            return {"status": "DONE", "reason": ""}
+        why = skydive.refused_goal(said)
+        if why:
+            raise Stopped(why)
         inst = None if early else skydive.instant(s)
         if inst:  # instant local commands: no model
             kind, arg = inst
@@ -691,11 +824,24 @@ class Skydive:
                           "play_youtube": f"play '{st.query or 'popular music'}' on YouTube",
                           "calculate": f"calculate {st.expression}", "write": f"write '{st.text}'",
                           "click": f"click '{st.target}'", "scroll": f"scroll {st.direction}", "key": f"press {st.key}",
-                          "close_window": f"close {st.app}"}[op]
+                          "close_window": f"close {st.app}", "set_volume": f"set volume to {st.level}%",
+                          "create_folder": f"create folder '{st.name}' on the Desktop", "switch_to": f"switch to {st.app}",
+                          "screenshot": "take a screenshot to the Desktop", "minimise_all": "minimise all windows",
+                          "open_settings": "open Windows Settings"}[op]
         self.panel.set(state="working", action=label, mode="model (where to click)" if op == "click" else "local")
         n = len(r["steps"])
         rec = {"what": label, "op": op, "mode": "model" if op == "click" else "local"}
-        if op == "open_app":
+        item = skydive.checklist_item(st)
+        r["item"] = item
+        if op == "open_site" and st.site == skydive.GITHUB_REPOS:
+            url = skydive.github_repos_url(self.github_user)
+            if not url:
+                raise Stopped("I need your GitHub username: start me with --github-user NAME")
+            await self.open(skydive.LocalStep("browser", url, label))
+            rec["check"] = ("ok", "GitHub page open") if "GitHub" in window_title(self.win.hwnd) else ("unchecked", "")
+        elif op in ("set_volume", "create_folder", "switch_to", "screenshot", "minimise_all", "open_settings"):
+            rec["check"] = await getattr(self, op)(st)
+        elif op == "open_app":
             await self.open_app(st.app, rec)
         elif op == "open_site":
             url = st.site if (st.site or "").startswith("https://") else skydive.site_url(st.site)
@@ -703,7 +849,7 @@ class Skydive:
         elif op == "search":
             await self.open(skydive.LocalStep("browser", skydive.search_url(st.site, st.query), label))
         elif op == "play_youtube":
-            await self.play_youtube(st.query or "popular music", rec)
+            await self.play_youtube(st.query or "popular music", rec, music="music" in (st.site or "").lower())
         elif op == "calculate":
             await self.calculate(st.expression, rec)
         elif op == "write":
@@ -720,8 +866,121 @@ class Skydive:
         rec["ms"] = round((now_ns() - t) / 1e6)
         rec["at_ms"] = round((now_ns() - t0) / 1e6)  # from the end of speech
         r["steps"].insert(n, rec)
+        if "check" not in rec:
+            rec["check"] = await self.verify(st, rec)
+        if item is not None:
+            self.tick(item, *rec["check"])
         self.panel.set(time=f"{(now_ns() - t0) / 1e9:.2f} s", action=f"{label} (done)"
                        + (f": shows {rec['result']}" if rec.get("result") else ""))
+
+    def tick(self, i: int, status: str, how: str = "") -> None:
+        """Checklist: ok only after the result was checked; 'unchecked' = done, not checked."""
+        if self.items[i] != "ok":
+            self.items[i] = status
+        self.log.emit("skydive_check", item=i + 1, status=status, how=how)
+        if self.checklist:
+            self.panel.set(items=list(self.items))
+
+    async def verify(self, st: skydive.PlanStep, rec: dict) -> tuple[str, str]:
+        """Check the result of a step where it can be checked."""
+        op, w = st.op, self.win
+        alive = w is not None and winapi.is_window(w.hwnd)
+        if op == "calculate":
+            want = skydive.calc_value(st.expression)
+            return ("ok", f"Calculator shows {rec.get('result')}") if skydive.display_matches(rec.get("result", ""), want) \
+                else ("failed", f"Calculator shows {rec.get('result')!r}, expected {want}")
+        if op == "write":
+            if not (alive and await self.agent.executor.call(notepad_selected, w.hwnd, self.note.name)):
+                return "unchecked", ""
+            got = await self.agent.executor.call(notepad_text, w.hwnd)
+            return ("ok", "my Notepad tab has the text") if got.strip() == st.text.strip() else ("failed", "text differs")
+        if op == "play_youtube":
+            b = await self.agent.executor.call(media_button, w.hwnd) if alive else None
+            return ("ok", "player shows Pause (playing)") if b and b.startswith("Pause") else ("unchecked", "")
+        if op in ("open_site", "search"):
+            t = window_title(w.hwnd) if alive else ""
+            return ("ok", "page title") if ("Google Search" in t if op == "search" or "google.com/search" in (st.site or "")
+                                            else bool(t)) else ("unchecked", "")
+        if op == "open_app":
+            if rec.get("app_id"):
+                return rec.get("check2", ("unchecked", ""))
+            return ("ok", f"{self.app} window open") if alive else ("unchecked", "")
+        return "unchecked", ""
+
+    async def set_volume(self, st: skydive.PlanStep) -> tuple[str, str]:
+        got = await self.agent.executor.call(system_volume, st.level / 100)
+        back = round(got * 100)
+        if back != st.level:
+            raise Stopped(f"volume reads {back}%, not {st.level}%")
+        return "ok", f"read back {back}%"
+
+    async def create_folder(self, st: skydive.PlanStep) -> tuple[str, str]:
+        if not skydive.folder_ok(st.name or ""):
+            raise Stopped("a folder name may only have letters, numbers, spaces, - and _")
+        d = desktop_dir() / st.name
+        if d.exists():
+            self.panel.set(action=f"'{st.name}' already exists on the Desktop: I changed nothing")
+            return ("ok", "already exists, nothing changed") if d.is_dir() else ("failed", "a file has that name")
+        d.mkdir()
+        return ("ok", f"folder exists: {d}") if d.is_dir() else ("failed", "")
+
+    async def switch_to(self, st: skydive.PlanStep) -> tuple[str, str]:
+        """Bring an open app to the front. Never read or click in it."""
+        k = skydive._key(st.app).removeprefix("the ").strip()
+        target = None
+        if skydive.OWN_APPS.get(k) == "browser" and self.wins.get("browser") and winapi.is_window(self.wins["browser"].hwnd):
+            target = self.wins["browser"].hwnd
+        else:
+            stem = {"vs code": "code", "visual studio code": "code", "file explorer": "explorer", "chrome": "chrome",
+                    "google chrome": "chrome", "browser": "chrome", "word": "winword", "excel": "excel"}.get(k, k.replace(" ", ""))
+            for h, pid, cls, _t in top_windows():
+                try:
+                    if psutil.Process(pid).name().lower().removesuffix(".exe") == stem and not is_elevated(pid):
+                        target = h
+                        break
+                except psutil.Error:
+                    continue
+        if not target:
+            raise Stopped(f"no open {st.app} window to switch to")
+        bring_to_front(target)
+        await asyncio.sleep(0.2)
+        if target == (self.wins.get("browser").hwnd if self.wins.get("browser") else None):
+            self.win, self.app = self.wins["browser"], LABEL["browser"]
+        return ("ok", "it is the front window") if winapi.foreground_hwnd() == target else ("failed", "not in front")
+
+    async def screenshot(self, st: skydive.PlanStep) -> tuple[str, str]:
+        """Whole screen to a PNG on the Desktop, named with the date and time. Never sent to Gemini."""
+        import cv2
+        frame = self.agent.capture.latest()
+        ok, png = cv2.imencode(".png", cv2.cvtColor(frame.bgra, cv2.COLOR_BGRA2BGR))
+        if not ok:
+            raise Stopped("could not encode the screenshot")
+        path = desktop_dir() / f"SkyDive screenshot {dt.datetime.now():%Y-%m-%d %H-%M-%S}.png"
+        with open(path, "xb") as f:  # never overwrite
+            f.write(png.tobytes())
+        size = path.stat().st_size
+        return ("ok", f"file saved ({size // 1024} KB): {path.name}") if size > 0 else ("failed", "empty file")
+
+    async def minimise_all(self, st: skydive.PlanStep) -> tuple[str, str]:
+        tray = user32.FindWindowW("Shell_TrayWnd", None)
+        if not tray:
+            raise Stopped("taskbar not found")
+        user32.PostMessageW(tray, 0x0111, 419, 0)  # WM_COMMAND 'minimise all' (the taskbar's own command)
+        await asyncio.sleep(0.8)
+        mine = [w.hwnd for w in self.wins.values() if winapi.is_window(w.hwnd)]
+        if mine:
+            return ("ok", "my windows are minimised") if all(user32.IsIconic(h) for h in mine) else ("failed", "")
+        return "unchecked", ""
+
+    async def open_settings(self, st: skydive.PlanStep) -> tuple[str, str]:
+        """Open Windows Settings only; never click or change anything inside."""
+        os.startfile("ms-settings:")  # a fixed Windows URI, nothing from speech
+        for _ in range(60):
+            await asyncio.sleep(0.1)
+            if any(cls == "ApplicationFrameWindow" and t == "Settings" for _h, _p, cls, t in top_windows()):
+                return "ok", "Settings window open"
+        return "unchecked", ""
+
 
     async def _ensure(self, app: str) -> None:
         """Bring the agent's own window of this app to the front, or open a new one."""
@@ -750,8 +1009,16 @@ class Skydive:
         hit = skydive.match_start_app(name, self.apps)
         if not hit:
             raise Stopped(f"I found no app called '{name}' that I may open (no terminals, Settings, registry tools, uninstallers)")
+        before, fg0 = {h for h, *_ in top_windows()}, winapi.foreground_hwnd()
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{hit[1]}"], close_fds=True)  # an exact Start menu AppID
         rec.update(what=f"open {hit[0]} (opened only: I don't read or click in it)", app_id=hit[1])
+        for _ in range(60):  # check: a new window, or the app's existing window came to the front
+            await asyncio.sleep(0.1)
+            fg = winapi.foreground_hwnd()
+            if fg and (fg not in before or fg != fg0):
+                rec["check2"] = ("ok", "a window opened in front")
+                return
+        rec["check2"] = ("unchecked", "")
 
     async def close(self, app_name: str, rec: dict) -> None:
         app = skydive.OWN_APPS.get(skydive._key(app_name).removeprefix("the ").strip(), "")
@@ -769,29 +1036,47 @@ class Skydive:
         if self.win and self.win.hwnd == w.hwnd:
             self.win, self.app = None, ""
 
-    async def play_youtube(self, query: str, rec: dict) -> None:
+    async def play_youtube(self, query: str, rec: dict, music: bool = False) -> None:
+        if music:  # YouTube Music; if it cannot play signed out, normal YouTube
+            await self.open(skydive.LocalStep("browser", "https://music.youtube.com/search?q=" + quote_plus(query),
+                                              f"search YouTube Music for {query}"), settle=False)
+            hit = await self.agent.executor.call(first_video, self.win.hwnd, 8.0, 60)
+            if hit and await self._click_video(hit, rec):
+                for _ in range(40):
+                    await asyncio.sleep(0.15)
+                    if await self.agent.executor.call(media_button, self.win.hwnd) == "Pause":
+                        rec["site"] = "YouTube Music"
+                        return
+            rec["fallback"] = "YouTube Music did not play signed out: normal YouTube"
         await self.open(skydive.LocalStep("browser", skydive.search_url("youtube", query), f"search YouTube for {query}"),
                         settle=False)
         hit = await self.agent.executor.call(first_video, self.win.hwnd, 8.0)
         if not hit:
             raise Stopped("I found no normal video in the YouTube results")
+        if not await self._click_video(hit, rec):
+            raise Stopped("the first video is not on screen and its address is not a plain YouTube video")
+        for _ in range(50):  # the title changes when the video page opens
+            await asyncio.sleep(0.1)
+            if "results" not in window_title(self.win.hwnd).lower() and window_title(self.win.hwnd).lower().startswith(hit[0][:12].lower()):
+                break
+
+    async def _click_video(self, hit: tuple, rec: dict) -> bool:
+        """Click the found video; if it is off screen, open its fixed YouTube address instead."""
         name, (l, t, rr, b), url = hit
         px = ((l + rr) // 2, (t + b) // 2)
         await self.ready_window()
         rec.update(video=name[:80])
-        if root_at(*px) != self.win.hwnd:  # not on screen: open its fixed YouTube address instead
-            if not re.fullmatch(r"https://www\.youtube\.com/watch\?v=[\w-]{6,20}(&[\w=%.-]*)*", url):
-                raise Stopped("the first video is not on screen and its address is not a plain YouTube video")
+        if root_at(*px) != self.win.hwnd:
+            if not re.fullmatch(r"https://(?:www|music)\.youtube\.com/watch\?v=[\w-]{6,20}(&[\w=%.-]*)*", url):
+                return False
             rec["opened_by_address"] = True
-            return await self.open(skydive.LocalStep("browser", url, f"open video {name[:40]}"), settle=False)
+            await self.open(skydive.LocalStep("browser", url, f"open video {name[:40]}"), settle=False)
+            return True
         er = await asyncio.shield(self.agent.executor.call(
             self._input, ModelAction(action="click", x=0, y=0, target=name[:60], conf=1.0), px))
         if er:
             raise Stopped(er)
-        for _ in range(50):  # the title changes when the video page opens
-            await asyncio.sleep(0.1)
-            if "results" not in window_title(self.win.hwnd).lower() and window_title(self.win.hwnd).lower().startswith(name[:12].lower()):
-                break
+        return True
 
     async def calculate(self, expression: str, rec: dict) -> None:
         await self._ensure("calculator")
@@ -806,11 +1091,16 @@ class Skydive:
         rec["result"] = await self.agent.executor.call(calc_clear_and_read, self.win.hwnd, False)
 
     async def write(self, words: str, rec: dict) -> None:
-        if not (self.wins.get("notepad") and winapi.is_window(self.wins["notepad"].hwnd)):
-            await self.open(skydive.LocalStep("notepad", None, "open Notepad"))
-        else:
+        """Type only into the agent's own new file, checked to be the selected tab right before."""
+        w = self.wins.get("notepad")
+        if w and winapi.is_window(w.hwnd) and self.note:
             await self._ensure("notepad")
+        if not (self.win and self.note and await self.agent.executor.call(notepad_selected, self.win.hwnd, self.note.name)):
+            self.wins.pop("notepad", None)
+            await self.open(skydive.LocalStep("notepad", None, "open Notepad (my own new file)"))
         await self.ready_window()
+        if not await self.agent.executor.call(notepad_selected, self.win.hwnd, self.note.name):
+            raise Stopped("my own Notepad tab is not the selected one: I won't type in another tab")
         er = await asyncio.shield(self.agent.executor.call(
             self._input, ModelAction(action="type", text=words, target="Notepad", conf=1.0), None))
         if er:
@@ -820,9 +1110,9 @@ class Skydive:
         if st.app != "browser" and self.wins.get(st.app) and winapi.is_window(self.wins[st.app].hwnd):
             return await self._ensure(st.app)  # our own window of it is already open
         if st.app == "browser":
-            exe = next((p for p in EDGE_PATHS if p.exists()), None)
+            exe = BROWSER_EXE or next((p for p in EDGE_PATHS if p.exists()), None)
             if exe is None:
-                raise Stopped("Microsoft Edge not found")
+                raise Stopped("neither Chrome nor Edge was found")
             PROFILE.mkdir(parents=True, exist_ok=True)
             args = [str(exe), f"--user-data-dir={PROFILE}", "--no-first-run", "--no-default-browser-check",
                     "--disable-sync", "--hide-crash-restore-bubble", st.url]
@@ -830,13 +1120,14 @@ class Skydive:
             args = ["calc.exe"]
         elif st.app == "paint":
             args = ["mspaint.exe"]
-        else:
-            if any(p.info["name"] and p.info["name"].lower() == "notepad.exe" for p in psutil.process_iter(["name"])):
-                raise Stopped("Notepad is already open: I won't look at or change your notes")
-            args = ["notepad.exe"]
+        else:  # the agent's own new empty file: Notepad may reopen old text, but in other tabs
+            NOTES.mkdir(parents=True, exist_ok=True)
+            self.note = NOTES / f"skydive-{dt.datetime.now():%Y%m%d-%H%M%S-%f}.txt"
+            self.note.write_bytes(b"")
+            args = ["notepad.exe", str(self.note)]
         w0 = self.wins.get("browser") if st.app == "browser" else None
         before = w0.hwnd if w0 and winapi.is_window(w0.hwnd) else None
-        old = frozenset() if st.app == "browser" else frozenset(h for h, *_ in top_windows())
+        old = frozenset() if st.app in ("browser", "notepad") else frozenset(h for h, *_ in top_windows())
         old_title = window_title(before) if before else None
         subprocess.Popen(args, close_fds=True)  # fixed program and fixed https URL; never a shell
         found = None
@@ -870,12 +1161,14 @@ class Skydive:
                 break
             await asyncio.sleep(0.1)
         if st.app == "notepad":
-            tabs = await self.agent.executor.call(notepad_tabs, hwnd)
-            if not skydive.notepad_is_new(tabs):
+            for _ in range(30):
+                if await self.agent.executor.call(notepad_selected, hwnd, self.note.name):
+                    break
+                await asyncio.sleep(0.1)
+            else:
                 self.win = None
                 self.wins.pop("notepad", None)
-                raise Stopped("Notepad reopened earlier text, so it is not a new file: I won't type into it "
-                              "(I never save or discard; close that tab yourself)")
+                raise Stopped("Notepad did not show my new file in front: I won't type in another tab")
         if st.app == "browser" and settle:
             await asyncio.sleep(1.0)  # let the page draw before any screenshot
 
@@ -888,6 +1181,23 @@ class Skydive:
             a = ModelAction(action="scroll", x=500, y=500, scroll=arg, target="page", conf=1.0)
             px, desc = ((l + rr) // 2, (t_ + b) // 2), f"scroll {'down' if arg > 0 else 'up'}"
         else:
+            if arg == "k":  # the player's own Play/Pause button (YouTube and YouTube Music), no mouse
+                now = await self.agent.executor.call(media_button, self.win.hwnd)
+                if now:
+                    want = "Pause" if now.startswith("Pause") else "Play"
+                    await self.agent.executor.call(media_button, self.win.hwnd, want)
+                    await asyncio.sleep(0.4)
+                    after = await self.agent.executor.call(media_button, self.win.hwnd) or ""
+                    ok = after.startswith("Play" if want == "Pause" else "Pause")
+                    r["executed"] = True
+                    r["steps"].append({"what": f"{want.lower()} (player button)", "mode": "local",
+                                       "check": "ok" if ok else "failed"})
+                    if want == "Pause":
+                        r["item"] = 2
+                        self.tick(2, "ok" if ok else "failed", "button now says Play")
+                    if not ok:
+                        raise Stopped("the player did not change")
+                    return
             if arg in ("k", "m", "f"):
                 focused = await self.agent.executor.call(lambda: getattr(auto.GetFocusedControl(), "ControlTypeName", ""))
                 if focused == "EditControl":
@@ -1108,7 +1418,7 @@ async def run(a, ledger_add) -> None:
     log = EventLog(ROOT / "logs" / "skydive.jsonl", run_id)
     agent = Agent(s, log)
     agent.planner.cfg = agent.planner.cfg.model_copy(update={"system_instruction": SKY_SYSTEM})
-    panel = Panel()
+    panel = Panel(checklist=getattr(a, "checklist", False))
     log.emit("skydive_panel", excluded_from_capture=panel.excluded)
     sky = None
     try:
@@ -1118,6 +1428,7 @@ async def run(a, ledger_add) -> None:
         print(f"Skydive ready ({limit} requests allowed). Panel excluded from capture: {panel.excluded}. "
               "Stop: say 'stop', press Escape or move the mouse. Emergency: Ctrl+Alt+X.", flush=True)
         sky.hedge = a.hedge
+        sky.github_user = getattr(a, "github_user", None)
         hint: dict = {"end_ns": None}  # --speak: the speech end of the file being replayed
 
         async def consume() -> None:

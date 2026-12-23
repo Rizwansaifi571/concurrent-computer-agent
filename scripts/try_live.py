@@ -197,6 +197,8 @@ if __name__ == "__main__":
     p.add_argument("--speak", action="append", default=[],
                    help="skydive: synthetic speech through the speech recogniser instead of the microphone (repeatable)")
     p.add_argument("--hedge", type=int, default=0, metavar="MS", help="skydive: duplicate a slow model call after MS")
+    p.add_argument("--checklist", action="store_true", help="skydive: show the 15-item demo checklist on the panel")
+    p.add_argument("--github-user", default=None, help="skydive: your GitHub username (checklist item 9)")
     p.add_argument("--gap", type=float, default=0, help="skydive --say: seconds between commands (0 = wait for each)")
     try:
         asyncio.run(main(p.parse_args()))

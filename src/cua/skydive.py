@@ -172,7 +172,7 @@ def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bo
     """The main engine's continuation rule for a final transcript: stop | join | new | ignore.
     A correction that starts within CONT_WINDOW_S of the previous final joins it, but only if
     nothing of the previous command was executed yet."""
-    if text.is_spoken_stop(new_text):
+    if is_stop(new_text):
         return "stop", new_text
     new_text = split_correction_start(new_text)
     soon = bool(prev_text) and new_start_ns - prev_final_ns <= text.CONT_WINDOW_S * 1e9

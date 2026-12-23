@@ -441,3 +441,25 @@ def test_r4_4_folder_names_and_github_url():
     assert not vet(PlanStep(op="create_folder", name="../etc"), "x")[0]
     assert github_repos_url("octo-cat") == "https://github.com/octo-cat?tab=repositories"
     assert github_repos_url(None) is None and github_repos_url("a/b") is None and github_repos_url("____") is None
+
+
+def test_r4_5_folder_step_changes_nothing_when_it_exists_and_ticks_need_a_check(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from cua import skydive_run as sr
+    from cua.skydive import CHECKLIST, PlanStep
+    monkeypatch.setattr(sr, "desktop_dir", lambda: tmp_path)
+    sky = sr.Skydive.__new__(sr.Skydive)
+    sent = []
+    sky.panel = SimpleNamespace(set=lambda **k: sent.append(k), state={"items": [""] * 15})
+    sky.log = SimpleNamespace(emit=lambda *a, **k: None)
+    sky.items, sky.checklist = [""] * len(CHECKLIST), True
+    st = PlanStep(op="create_folder", name="SkyDive")
+    assert asyncio.run(sky.create_folder(st))[0] == "ok" and (tmp_path / "SkyDive").is_dir()
+    (tmp_path / "SkyDive" / "keep.txt").write_text("x", encoding="utf-8")
+    status, how = asyncio.run(sky.create_folder(st))
+    assert status == "ok" and "nothing changed" in how and (tmp_path / "SkyDive" / "keep.txt").exists()
+    sky.tick(5, "ok", how)
+    sky.tick(9, "unchecked")
+    sky.tick(5, "failed")  # an item checked once stays ticked
+    assert sky.items[5] == "ok" and sky.items[9] == "unchecked" and sent[-1]["items"][5] == "ok"
+    assert len(CHECKLIST) == 15
