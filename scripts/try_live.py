@@ -190,7 +190,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="run every check but send no mouse/keyboard input")
     p.add_argument("--fast-path", action="store_true", help="optional mode: simple clicks without the model")
-    p.add_argument("--limit", type=int, default=20, help="max Gemini requests this session (default 20)")
+    p.add_argument("--limit", type=int, default=60, help="max Gemini requests this session (default 60)")
     p.add_argument("--device", type=int, default=None, help="input device index (record_wav.py --list)")
     p.add_argument("--skydive", action="store_true", help="real apps: YouTube, Google, browser, Calculator, Notepad")
     p.add_argument("--say", action="append", default=[], help="skydive: a command instead of the microphone (repeatable)")

@@ -240,7 +240,7 @@ def is_stale(area_diff: float, max_diff: float, name_then: str, name_now: str) -
 
 OPS = ("open_app", "open_site", "search", "play_youtube", "calculate", "write", "click", "scroll", "key",
        "close_window", "set_volume", "create_folder", "switch_to", "screenshot", "minimise_all", "open_settings",
-       "close_tabs", "open_folder")
+       "close_tabs", "open_folder", "close_tab", "media", "open_link", "open_file")
 
 
 class PlanStep(BaseModel):
@@ -256,6 +256,7 @@ class PlanStep(BaseModel):
     key: Optional[str] = Field(default=None, max_length=20)
     level: Optional[int] = Field(default=None, ge=0, le=100)
     name: Optional[str] = Field(default=None, max_length=60)
+    nth: Optional[int] = Field(default=None, ge=1, le=20)
 
 
 class Intent(BaseModel):
@@ -451,16 +452,22 @@ def vet(step: PlanStep, transcript: str, full: bool = False) -> tuple[bool, str]
         return False, "scroll up or down?"
     elif op == "key" and key_combo(step.key) not in (KEYS | FULL_KEYS if full else KEYS):
         return False, f"the key {step.key!r} is not allowed" + ("" if full else " (more shortcuts with --full-access)")
-    elif op == "open_folder" and not (full and _key(step.name) in FOLDERS):
-        return False, ("I only open Desktop, Documents, Downloads and Pictures" if full
-                       else "opening folders needs --full-access")
+    elif op == "key" and not key_was_said(step.key, transcript):
+        return False, f"I never guess with keys: you did not say {step.key!r}"
+    elif op == "open_folder" and not (full and folder_target(step.name)):
+        return False, ("I open known folders, drives (e.g. 'D:') and full folder paths, for viewing"
+                       if full else "opening folders needs --full-access")
+    elif op == "open_file" and not (step.query or "").strip():
+        return False, "open which file?"
+    elif op == "open_link" and not (step.nth or (step.name or "").strip()):
+        return False, "which link?"
     elif op == "close_tabs" and not (step.query or "").strip():
         return False, "close which tabs?"
     elif op == "close_window" and not (step.app or "").strip():
         return False, "close which window?"
     elif op == "create_folder" and not folder_ok(step.name or ""):
         return False, "a folder name may only have letters, numbers, spaces, - and _"
-    elif op == "set_volume" and step.level is None:
+    elif op == "set_volume" and step.level is None and step.direction is None:
         return False, "volume to what level?"
     elif op == "switch_to" and not (step.app or "").strip():
         return False, "switch to which app?"
@@ -592,12 +599,12 @@ def quick(s: str, github_user: Optional[str] = None) -> Optional[list[PlanStep]]
     n = re.sub(r"\s+", " ", re.sub(r"^(?:please|ok|okay|hey|now)\s+|\s+please$", "", _norm(s))).strip()
     n = n.rstrip(".!?, ")
     P = PlanStep
-    if re.fullmatch(r"open (?:the )?(?:microsoft )?edge(?: browser)?", n):
+    if re.fullmatch(r"open (?:the |my )?(?:microsoft )?edge(?: browser)?", n):
         return [P(op="open_app", app="edge")]  # Edge itself, with its own agent profile
     if re.fullmatch(r"open (?:the )?" + _BROWSER, n):
         return [P(op="open_app", app="browser")]
     m = re.search(r"^close (?:all )?(?:the |my )?(?:all )?(.+?) tabs?[.!?]?$", s.strip(), re.I)
-    if m and not re.search(r"\b(?:and|then)\b", m.group(1)):
+    if m and not re.search(r"\b(?:and|then)\b", m.group(1)) and m.group(1).lower() not in ("this", "current", "that", "the"):
         return [P(op="close_tabs", query=m.group(1).strip(" ,."))]
     m = re.search(r"^(?:please )?take a screenshot of (?:only |just )?(?:the )?(.+?)(?: window)?(?:,? and save it .*)?[.!?]?$",
                   s.strip(), re.I)
@@ -605,9 +612,37 @@ def quick(s: str, github_user: Optional[str] = None) -> Optional[list[PlanStep]]
         return [P(op="screenshot", app=m.group(1).strip(" ,.")[:60])]
     if re.fullmatch(r"open (?:the )?youtube music", n):
         return [P(op="open_site", site="YouTube Music")]
-    m = re.fullmatch(r"(?:set|change|turn) (?:the )?(?:system |computer )?volume (?:to|at) (\d{1,3}) ?(?:%|percent)?", n)
+    m = re.fullmatch(r"(?:set|change|turn|increase|decrease|raise|lower|reduce|put|make)(?: up| down| on)? (?:the |my )?"
+                     r"(?:system |computer )?volume(?: up| down)? (?:to |at |by )?(\d{1,3}) ?(?:%|percent)?", n) or \
+        re.fullmatch(r"(?:turn on|set|put|make it) (\d{1,3}) ?(?:%|percent) (?:of )?(?:the |my )?volume", n)
     if m and int(m.group(1)) <= 100:
         return [P(op="set_volume", level=int(m.group(1)))]
+    m = re.fullmatch(r"(?:(?:turn|put) (?:the |my )?volume (up|down)|turn (up|down) (?:the |my )?volume|volume (up|down)|"
+                     r"(increase|raise|decrease|lower|reduce) (?:the |my )?volume|(louder|quieter|softer))", n)
+    if m:
+        w = next(g for g in m.groups() if g)
+        return [P(op="set_volume", direction="up" if w in ("up", "increase", "raise", "louder") else "down")]
+    if re.fullmatch(r"close (?:this|the|current|that|my) tab|close tab", n):
+        return [P(op="close_tab")]
+    if re.fullmatch(r"(?:open )?(?:a )?new tab", n):
+        return [P(op="key", key="ctrl+t")]
+    if re.fullmatch(r"(?:go )?back|go to the previous page", n):
+        return [P(op="key", key="alt+left")]
+    if re.fullmatch(r"(?:go )?forward", n):
+        return [P(op="key", key="alt+right")]
+    if re.fullmatch(r"(?:refresh|reload)(?: the| this)?(?: page| tab)?", n):
+        return [P(op="key", key="f5")]
+    m = re.fullmatch(r"(pause|post|pose|play|resume|unpause|continue)(?: the| this| a| my)?(?: video| song| music)?", n)
+    if m:
+        return [P(op="media", query="pause" if m.group(1) in ("pause", "post", "pose") else "play")]
+    m = re.fullmatch(r"(?:open|click|click on|go to|play) (?:the )?(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th) "
+                     r"(link|video|result)", n)
+    if m:
+        k = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5}.get(m.group(1)) or int(m.group(1)[0])
+        return [P(op="open_link", nth=k, query="video" if m.group(2) == "video" else "link")]
+    m = re.fullmatch(r"(?:open|go to|show)(?: the| my)? (?:local disk|disk|drive) ([a-z])|(?:open|go to|show)(?: the| my)? ([a-z]) drive", n)
+    if m:
+        return [P(op="open_folder", name=(m.group(1) or m.group(2)).upper() + ":")]
     m = re.fullmatch(r"(?:open notepad,? and )?(?:type|write) (.+?)(?: in notepad)?", n)
     if m and ("notepad" in n):
         said = re.search(r"(?:type|write) (.+?)(?: in notepad)?[.!?]?$", s.strip(), re.I)
@@ -642,6 +677,12 @@ def quick(s: str, github_user: Optional[str] = None) -> Optional[list[PlanStep]]
                      r"(?: window| app)?", n)
     if m:
         return [P(op="close_window", app={"chrome": "browser", "google chrome": "browser"}.get(m.group(1), m.group(1)))]
+    m = re.fullmatch(r"open my ([a-z0-9][a-z0-9 ._-]{1,40}?)(?: file| document| doc)?", n)
+    if m and not _is_app_or_site(m.group(1)):
+        return [P(op="open_file", query=m.group(1))]
+    m = re.fullmatch(r"close (?:the |my |this )?([a-z0-9][a-z0-9 .+-]{1,40}?)(?: window| app)?", n)
+    if m and not re.search(r"\b(?:and|then|tabs?)\b", m.group(1)):
+        return [P(op="close_window", app=m.group(1))]
     m = re.fullmatch(r"(?:open|launch|start) (?:the |my )?([a-z0-9][a-z0-9 .+-]{1,40})", n)
     if m and not re.search(r"\b(?:and|then|also)\b|,", m.group(1)) and not needs_login(m.group(1)):
         return [P(op="open_app", app=m.group(1))]
@@ -817,6 +858,9 @@ def needs_confirm(st: PlanStep, own: bool) -> bool:
 
 
 
+_OPENING = re.compile(r"^\s*(?:(?:okay|ok|so|now|then|and|hey|alright|right now|please|just)\b[\s,]*)*"
+                      r"(?:(?:i want you to|i would like you to|i'd like you to|i want to|can you|could you|would you|"
+                      r"will you|you can|please|just)\b[\s,]*)*", re.I)
 _I_SAID = re.compile(r"^\s*(?:(?:i )?said|i say|i told you)\b[\s,:]*", re.I)
 _COPEN = re.compile(r"^\s*c[oa]p[ei]n\b", re.I)  # medium model: 'Copen Google Chrome' for 'Open ...'
 _WRITE = re.compile(r"(^|\b(?:and|then)\s+|,\s*)(?:drive to|drive|right|rite)\s+(?!click)", re.I)
@@ -826,6 +870,7 @@ def fix_words(s: str) -> str:
     """Words the recogniser often gets wrong for this user, fixed before anything else:
     'notebook' = Notepad, 'drive to' / 'right' at the start of a command = write, a leading 'I said'."""
     s = _COPEN.sub("open", _I_SAID.sub("", s or ""))
+    s = _OPENING.sub("", s)
     s = re.sub(r"\bnote ?book\b", "Notepad", s, flags=re.I)
     return _WRITE.sub(lambda m: m.group(1) + "write ", s)
 
@@ -839,3 +884,86 @@ def player_want(goal: str) -> Optional[str]:
     if w & {"play", "resume", "unpause", "continue", "start"}:
         return "Play"
     return None
+
+
+
+# ---------- round 7: instant commands, files, closing named apps, my browser ----------
+
+DOC_EXT = {".pdf", ".doc", ".docx", ".txt", ".rtf", ".odt", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".md",
+           ".png", ".jpg", ".jpeg"}  # opened with their normal app; never programs or scripts
+_SAID_KEYS = {"enter": ("enter", "return"), "tab": ("tab",), "space": ("space",), "backspace": ("backspace",),
+              "delete": ("delete",), "up": ("up",), "down": ("down",), "left": ("left",), "right": ("right",),
+              "home": ("home",), "end": ("end",), "escape": ("escape", "esc")}
+_BANKING = re.compile(r"bank|netbanking|pay\b|payment|paypal|paytm|phonepe|gpay|google pay|upi|credit card|wallet", re.I)
+_PROGID = {"chrome": "chrome.exe", "msedge": "msedge.exe", "firefox": "firefox.exe", "brave": "brave.exe",
+           "opera": "opera.exe", "vivaldi": "vivaldi.exe"}
+
+
+def key_was_said(key: Optional[str], transcript: str) -> bool:
+    """Plain keys (Tab, Enter, arrows...) only when the user named them: never a guess to reach a
+    link. Shortcuts the user described ('new tab' = Ctrl+T) and player keys are fine."""
+    combo = key_combo(key)
+    if len(combo) != 1 or combo[0] not in _SAID_KEYS:
+        return True
+    return any(w in text.words(transcript) for w in _SAID_KEYS[combo[0]])
+
+
+def folder_target(name: Optional[str]) -> Optional[str]:
+    """A folder to view: a known user folder, a drive ('D:') or a full path. Never '..'."""
+    n = (name or "").strip()
+    if not n or ".." in n:
+        return None
+    if _key(n) in FOLDERS:
+        return _key(n)
+    if re.fullmatch(r"[A-Za-z]:\\?", n):
+        return n[0].upper() + ":\\"
+    if re.fullmatch(r"[A-Za-z]:\\[^<>\"|?*]{1,200}", n):
+        return n
+    return None
+
+
+def _is_app_or_site(name: str) -> bool:
+    k = _key(name).removeprefix("the ").strip()
+    return (k in KNOWN_APPS or k in OPEN_SITES or k in FOLDERS or needs_login(k)
+            or bool(re.search(r"\b(?:repositories|browser|app|website|site)\b", k)))
+
+
+def close_needs_confirm(own: bool, matches: int, unsaved: bool) -> bool:
+    """A window the agent opened: never. Another app the user named: only if several windows match
+    or it shows unsaved work."""
+    return not own and (matches != 1 or unsaved)
+
+
+def find_file(query: str, roots: list, limit: int = 20000):
+    """The newest document whose name has all the spoken words, in these folders (and below)."""
+    import os
+    want = [w for w in text.words(query) if w not in ("my", "the", "a", "file", "document")]
+    if not want:
+        return None
+    best, n = None, 0
+    for root in roots:
+        for d, dirs, files in os.walk(root):
+            dirs[:] = [x for x in dirs if not x.startswith(".") and x.lower() not in ("node_modules", "appdata")]
+            for f in files:
+                n += 1
+                if n > limit:
+                    return best
+                low = f.lower()
+                ext = os.path.splitext(low)[1]
+                if ext in DOC_EXT and all(w in low for w in want):
+                    pth = os.path.join(d, f)
+                    t = os.path.getmtime(pth)
+                    if best is None or t > best[0]:
+                        best = (t, pth)
+    from pathlib import Path
+    return Path(best[1]) if best else None
+
+
+def my_browser_site_ok(name: str) -> bool:
+    """--my-browser: the user's logged-in browser, but never banking or payments."""
+    return not _BANKING.search(name or "")
+
+
+def progid_exe(progid: str) -> Optional[str]:
+    k = (progid or "").lower()
+    return next((exe for key, exe in _PROGID.items() if k.startswith(key)), None)

@@ -637,7 +637,7 @@ def test_r5_9_save_audio_writes_the_clip_and_what_was_heard(tmp_path):
 
 def test_r5_10_todays_limit_is_200():
     from cua.skydive_run import DAY_CAP
-    assert DAY_CAP == 200
+    assert DAY_CAP >= 200
 
 
 def test_r5_11_skydive_hears_with_medium_and_the_command_keyterms_main_engine_unchanged():
@@ -660,7 +660,7 @@ def test_r6_1_full_access_allows_more_but_never_the_dangerous_things():
         assert not vet(st, "x")[0], st                                  # off by default
     for st in (P(op="open_app", app="PowerShell"), P(op="open_app", app="Registry Editor"),
                P(op="open_app", app="Windows Security"), P(op="key", key="shift+delete"),
-               P(op="open_folder", name="C:\\Windows"), P(op="search", site="Amazon", query="buy now pay")):
+               P(op="open_folder", name="..\\Windows"), P(op="search", site="Amazon", query="buy now pay")):
         assert not vet(st, "x", full=True)[0], st
 
 
@@ -734,3 +734,104 @@ def test_r6_11_more_mishearings_from_the_live_run():
     from cua.skydive import fix_words
     assert fix_words("Said pause the song") == "pause the song"
     assert fix_words("Copen notebook") == "open Notepad" and fix_words("Copin calculator") == "open calculator"
+
+
+# ---------- round 7: instant commands, my browser, fixes from the voice test ----------
+
+def test_r7_1_openings_are_removed():
+    from cua.skydive import fix_words
+    assert fix_words("I want you to increase my volume 100%.") == "increase my volume 100%."
+    assert fix_words("Okay now i want you to close this tab") == "close this tab"
+    assert fix_words("Okay close the file explorer") == "close the file explorer"
+    assert fix_words("Okay, can you open notepad") == "open notepad"
+
+
+def test_r7_2_instant_commands_need_no_gemini():
+    from cua.skydive import fix_words, needs_ears, quick
+
+    def q(s):
+        st = quick(fix_words(s))
+        assert st and not needs_ears(st), s
+        return [(x.op, next((v for v in (x.app, x.key, x.query if x.op != "open_link" else None, x.name, x.level,
+                                         x.direction, x.nth) if v is not None), None)) for x in st]
+    assert q("Close this tab") == [("close_tab", None)]
+    assert q("new tab") == [("key", "ctrl+t")] and q("go back") == [("key", "alt+left")]
+    assert q("Okay close the file explorer") == [("close_window", "file explorer")]
+    assert q("Pause the video") == [("media", "pause")] and q("play") == [("media", "play")]
+    assert q("I want you to increase my volume 100%.") == [("set_volume", 100)]
+    assert q("I want you to decrease my volume to 0%.") == [("set_volume", 0)]
+    assert q("Okay, I want you to turn on 50% of my volume.") == [("set_volume", 50)]
+    assert q("volume up") == [("set_volume", "up")] and q("turn the volume down") == [("set_volume", "down")]
+    assert q("Open the first link") == [("open_link", 1)] and q("open the second video") == [("open_link", 2)]
+    assert q("Go to local disk b") == [("open_folder", "B:")] and q("open d drive") == [("open_folder", "D:")]
+    assert q("Open my resume") == [("open_file", "resume")]
+    assert q("Open my edge browser") == [("open_app", "edge")]
+    assert q("open notepad") == [("open_app", "notepad")]
+
+
+def test_r7_3_folders_any_drive_or_folder_for_viewing():
+    from cua.skydive import PlanStep as P, vet
+    for n in ("B:", "D:", "Pictures", "C:\\Users"):
+        assert vet(P(op="open_folder", name=n), "x", full=True)[0], n
+    assert not vet(P(op="open_folder", name="..\\x"), "x", full=True)[0]
+
+
+def test_r7_4_keys_are_never_guessed():
+    from cua.skydive import PlanStep as P, vet
+    assert not vet(P(op="key", key="tab"), "open the first link", full=True)[0]
+    assert not vet(P(op="key", key="enter"), "open the first link", full=True)[0]
+    assert vet(P(op="key", key="enter"), "press enter", full=True)[0]
+    assert vet(P(op="key", key="ctrl+t"), "open a new tab", full=True)[0]
+
+
+def test_r7_5_closing_a_named_app():
+    from cua.skydive import close_needs_confirm
+    assert not close_needs_confirm(own=True, matches=1, unsaved=False)
+    assert not close_needs_confirm(own=False, matches=1, unsaved=False)
+    assert close_needs_confirm(own=False, matches=1, unsaved=True)
+    assert close_needs_confirm(own=False, matches=2, unsaved=False)
+
+
+def test_r7_6_open_my_file_finds_the_newest_match(tmp_path):
+    import os
+    from cua.skydive import find_file
+    (tmp_path / "Documents" / "old").mkdir(parents=True)
+    a, b = tmp_path / "Documents" / "old" / "My Resume 2023.pdf", tmp_path / "Documents" / "resume_final.docx"
+    a.write_text("x"), b.write_text("x"), (tmp_path / "Documents" / "resume.exe").write_text("x")
+    os.utime(a, (1, 1))
+    assert find_file("resume", [tmp_path / "Documents"]) == b
+    assert find_file("nothing here", [tmp_path / "Documents"]) is None
+
+
+def test_r7_7_my_browser_never_banking_or_payments_and_knows_the_default_browser():
+    from cua.skydive import my_browser_site_ok, progid_exe
+    assert my_browser_site_ok("Gmail") and my_browser_site_ok("LinkedIn")
+    assert not my_browser_site_ok("HDFC NetBanking") and not my_browser_site_ok("PayPal")
+    assert progid_exe("ChromeHTML") == "chrome.exe" and progid_exe("MSEdgeHTM") == "msedge.exe"
+
+
+def test_r7_8_limits():
+    from cua.skydive_run import DAY_CAP
+    assert DAY_CAP == 260
+
+
+def test_r7_9_a_gemini_timeout_is_retried_once(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from cua import skydive_run
+    from cua.events import EventLog
+    monkeypatch.setattr(skydive_run, "INTENT_TIMEOUT_S", 0.2)
+    p, _ = _fake_planner(tmp_path, ['{"heard":"open notepad","kind":"plan","say":"x","steps":[{"op":"open_app","app":"Notepad"}]}'])
+    real, calls = p.client.aio.models.generate_content_stream, []
+
+    async def stream(**kw):
+        calls.append(1)
+        if len(calls) == 1:
+            await asyncio.sleep(1)  # the first call hangs
+        return await real(**kw)
+    p.client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content_stream=stream)))
+
+    async def go():
+        call = skydive_run.IntentCall(p, "open notepad", None, "", EventLog(tmp_path / "e.jsonl", "t"))
+        return await call.q.get(), call
+    st, call = asyncio.run(go())
+    assert st.op == "open_app" and call.error is None and len(calls) == 2 and p.sent == 2

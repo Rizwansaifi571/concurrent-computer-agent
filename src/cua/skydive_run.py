@@ -51,7 +51,7 @@ BROWSER_EXE = next((p for p in CHROME_PATHS if p.exists()), None)  # Chrome if i
 PROFILE = ROOT / ".skydive" / ("chrome-profile" if BROWSER_EXE else "edge-profile")  # agent's own, signed out
 EDGE_PROFILE = ROOT / ".skydive" / "edge-profile"  # 'open Edge': Edge with its own agent profile
 LEDGER = ROOT / "bench" / "results" / "requests_skydive.jsonl"
-DAY_CAP = 200
+DAY_CAP = 260
 SPEECH_ARCH = "medium"  # Skydive only: fewer wrong words than small for +78 ms (bench/skydive_asr_compare.py)
 NOTEPAD_GAP_S = 0.04  # between typed characters in Notepad (10 ms still dropped and repeated letters)
 INTENT_TIMEOUT_S = 8.0
@@ -289,6 +289,48 @@ def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
     if press and main and main.startswith(press):
         next(c for n, c in buttons if n == main).GetInvokePattern().Invoke()
     return main
+
+
+def page_links(hwnd: int, kind: str = "link") -> list[tuple[str, str, object]]:
+    """Links on the page in our browser window, in page order: (name, url, control). 'video' = YouTube
+    videos; 'link' = links that leave the site (search results first), else all links. Read on this
+    laptop with UI Automation; nothing is sent anywhere."""
+    root = auto.ControlFromHandle(hwnd)
+    doc = root.DocumentControl(searchDepth=12)
+    if not doc.Exists(1.0, 0.1):
+        return []
+    try:
+        page = doc.GetValuePattern().Value or ""
+    except (comtypes_error, AttributeError):
+        page = ""
+    cond = uia_core._AutomationClient.instance().IUIAutomation.CreatePropertyCondition(
+        auto.PropertyId.ControlTypeProperty, auto.ControlType.HyperlinkControl)
+    try:
+        arr = doc.Element.FindAll(4, cond)
+    except comtypes_error:
+        return []
+    out, seen = [], set()
+    for i in range(arr.Length):
+        try:
+            c = auto.Control.CreateControlFromElement(arr.GetElement(i))
+            name = (c.Name or "").strip()
+            r = c.BoundingRectangle
+            try:
+                url = c.GetValuePattern().Value or ""
+            except (comtypes_error, AttributeError):
+                url = ""
+        except (comtypes_error, AttributeError):
+            continue
+        if not name or r.width() <= 0 or r.height() <= 0 or url in seen:
+            continue
+        seen.add(url)
+        out.append((name, url, c))
+    if kind == "video":
+        return [x for x in out if "/watch?v=" in x[1]]
+    from urllib.parse import urlparse
+    host = urlparse(page).netloc
+    away = [x for x in out if urlparse(x[1]).netloc not in ("", host) and "google." not in urlparse(x[1]).netloc]
+    return away or out
 
 
 def close_matching_tabs(hwnd: int, words: str) -> int:
@@ -579,22 +621,27 @@ class IntentCall:
 
     async def _go(self) -> None:
         try:
-            async with asyncio.timeout(INTENT_TIMEOUT_S):
-                for attempt in (1, 2):
-                    try:
+            for attempt in (1, 2):
+                try:
+                    async with asyncio.timeout(INTENT_TIMEOUT_S):
                         await self._stream()
-                        break
-                    except errors.APIError as e:
-                        if e.code == 400 and self.audio and self.n == 0:  # audio refused: transcript only
-                            self.log.emit("skydive_intent_no_audio", detail=str(e)[:200])
-                            self.audio = None
-                            continue
-                        if e.code == 503 and attempt == 1 and self.n == 0:
-                            self.planner.n503 += 1
-                            self.log.emit("skydive_intent_retry", code=503)
-                            continue
-                        self.error = f"HTTP_{e.code}"
-                        break
+                    break
+                except TimeoutError:
+                    if attempt == 1 and self.n == 0:  # nothing came: retry once at once
+                        self.log.emit("skydive_intent_retry", code="TIMEOUT")
+                        continue
+                    raise
+                except errors.APIError as e:
+                    if e.code == 400 and self.audio and self.n == 0:  # audio refused: transcript only
+                        self.log.emit("skydive_intent_no_audio", detail=str(e)[:200])
+                        self.audio = None
+                        continue
+                    if e.code == 503 and attempt == 1 and self.n == 0:
+                        self.planner.n503 += 1
+                        self.log.emit("skydive_intent_retry", code=503)
+                        continue
+                    self.error = f"HTTP_{e.code}"
+                    break
         except TimeoutError:
             self.error = "TIMEOUT"
         except (httpx2.TransportError, OSError) as e:
@@ -666,6 +713,7 @@ class Skydive:
         self.save_audio = False                  # --save-audio
         self.full = False                        # --full-access (off by default)
         self.playing = False                     # a video plays in our browser: keep the local noise filter
+        self.opened: dict[int, str] = {}         # every other window the agent opened: hwnd -> app name
         self.items: list[str] = [""] * len(skydive.CHECKLIST)
         self.watch = Watch(agent, self._stop_from_thread)
         self.watch.start()
@@ -946,7 +994,9 @@ class Skydive:
                           "create_folder": f"create folder '{st.name}' on the Desktop", "switch_to": f"switch to {st.app}",
                           "screenshot": "take a screenshot " + (f"of {st.app} " if st.app else "") + "to the Desktop", "minimise_all": "minimise all windows",
                           "open_settings": "open Windows Settings", "close_tabs": f"close the '{st.query}' tabs",
-                          "open_folder": f"open the {st.name} folder"}[op]
+                          "open_folder": f"open the {st.name} folder", "close_tab": "close this tab",
+                          "media": f"{st.query} the video", "open_link": f"open {st.name or f'link {st.nth}'}"
+                          + (" (video)" if st.query == "video" else ""), "open_file": f"open my file '{st.query}'"}[op]
         self.panel.set(state="working", action=label, mode="model (where to click)" if op == "click" else "local")
         n = len(r["steps"])
         rec = {"what": label, "op": op, "mode": "model" if op == "click" else "local"}
@@ -984,13 +1034,23 @@ class Skydive:
             if self.agent.estop.check() or self.stop_reason:
                 raise Stopped(self.stop_reason or "emergency stop")
             await self.agent.executor.call(winapi.press_keys, ["win"])  # Start menu: no window needed
-        elif op == "close_window" and self.full and skydive.needs_confirm(st, own=bool(self._own(st.app))):
-            if not confirmed:
-                self.pending = said
-                raise Stopped(f"I did not open {st.app}: say 'confirm' to close it")
-            rec["check"] = await self.close_other(st.app)
+        elif op == "close_window" and not self._own(st.app):
+            rec["check"] = await self.close_named(st.app, said, confirmed)
         elif op == "open_folder":
             rec["check"] = await self.open_folder(st.name)
+        elif op == "open_file":
+            rec["check"] = await self.open_file(st.query)
+        elif op == "close_tab":
+            rec["check"] = await self.close_tab()
+        elif op == "media":
+            w = self._own("browser") or self._own("edge")
+            if not w or "YouTube" not in window_title(w.hwnd):
+                raise Stopped("no video of mine is open")
+            self.win, self.app = w, LABEL["browser"] if w is self._own("browser") else LABEL["edge"]
+            bring_to_front(w.hwnd)
+            await self.local_step(("key", "k"), f"{st.query} the video", r)
+        elif op == "open_link":
+            rec["check"] = await self.open_link(st)
         elif op == "close_tabs":
             rec["check"] = await self.close_tabs(st.query)
         elif op in ("scroll", "key"):
@@ -1051,6 +1111,9 @@ class Skydive:
         return "unchecked", ""
 
     async def set_volume(self, st: skydive.PlanStep) -> tuple[str, str]:
+        if st.level is None:  # 'volume up' / 'down': 10 points from where it is
+            now = round(await self.agent.executor.call(system_volume) * 100)
+            st = st.model_copy(update={"level": max(0, min(100, now + (10 if st.direction == "up" else -10)))})
         got = await self.agent.executor.call(system_volume, st.level / 100)
         back = round(got * 100)
         if back != st.level:
@@ -1073,24 +1136,30 @@ class Skydive:
         return w if w and winapi.is_window(w.hwnd) else None
 
     def _app_window(self, name: str) -> Optional[tuple[int, int]]:
-        """(hwnd, pid) of an open window for a spoken app name: the agent's own first, then by program
-        name, then (with --full-access) by window title. Never an elevated one."""
+        hits = self._app_windows(name)
+        return hits[0][:2] if hits else None
+
+    def _app_windows(self, name: str) -> list[tuple[int, int, str]]:
+        """Open windows for a spoken app name, (hwnd, pid, title): the agent's own first, then those it
+        opened, then by program name, then (with --full-access) by window title. Never elevated ones,
+        never the taskbar or desktop (File Explorer = its folder windows only)."""
         w = self._own(name)
         if w:
-            return w.hwnd, w.pid
+            return [(w.hwnd, w.pid, window_title(w.hwnd))]
         k = skydive._key(name).removeprefix("the ").strip()
-        stem = {"vs code": "code", "visual studio code": "code", "file explorer": "explorer", "chrome": "chrome",
-                "google chrome": "chrome", "browser": "chrome", "word": "winword", "excel": "excel",
-                "edge": "msedge", "microsoft edge": "msedge"}.get(k, k.replace(" ", ""))
-        wins = top_windows()
-        for h, pid, cls, t in wins:
-            if _exe(pid).lower().removesuffix(".exe") == stem and not is_elevated(pid):
-                return h, pid
-        if self.full and len(k) >= 3:
-            for h, pid, cls, t in wins:
-                if k in skydive._key(t) and not is_elevated(pid) and h != self.panel.hwnd:
-                    return h, pid
-        return None
+        stem = {"vs code": "code", "visual studio code": "code", "file explorer": "explorer", "files explorer": "explorer",
+                "explorer": "explorer", "chrome": "chrome", "google chrome": "chrome", "browser": "chrome",
+                "word": "winword", "excel": "excel", "edge": "msedge", "microsoft edge": "msedge"}.get(k, k.replace(" ", ""))
+        out = []
+        for h, pid, cls, t in top_windows():
+            if h == self.panel.hwnd or cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW") or is_elevated(pid):
+                continue
+            if stem == "explorer" and cls != "CabinetWClass":
+                continue
+            mine = skydive._key(self.opened.get(h, "")) == k
+            if mine or _exe(pid).lower().removesuffix(".exe") == stem or (self.full and len(k) >= 3 and k in skydive._key(t)):
+                out.append((h, pid, t))
+        return sorted(out, key=lambda x: x[0] not in self.opened)
 
     async def switch_to(self, st: skydive.PlanStep) -> tuple[str, str]:
         """Bring an open app to the front. With --full-access it becomes the window the agent works in
@@ -1133,31 +1202,118 @@ class Skydive:
         size = path.stat().st_size
         return ("ok", f"{what} saved ({size // 1024} KB): {path.name}") if size > 0 else ("failed", "empty file")
 
-    async def close_other(self, name: str) -> tuple[str, str]:
-        """--full-access, after a spoken 'confirm': ask a window the agent did not open to close (the
-        app decides about unsaved work; we never save or discard)."""
-        hit = self._app_window(name)
-        if not hit:
+    async def close_named(self, name: str, said: str, confirmed: bool) -> tuple[str, str]:
+        """Close a named app the agent did not open as its own: windows it opened, or (--full-access)
+        the one window that matches, without 'confirm' unless several match or it shows unsaved work.
+        WM_CLOSE only: the app decides about unsaved work; we never save or discard."""
+        hits = self._app_windows(name)
+        if not hits:
             raise Stopped(f"no open {name} window")
-        user32.PostMessageW(hit[0], 0x0010, 0, 0)  # WM_CLOSE
+        own = all(h in self.opened for h, *_ in hits)
+        if not (own or self.full):
+            raise Stopped(f"I only close windows I opened (more with --full-access); no {name} of mine is open")
+        unsaved = any(t.startswith("*") or "unsaved" in t.lower() for *_, t in hits)
+        if skydive.close_needs_confirm(own, len(hits), unsaved) and not confirmed:
+            self.pending = said
+            why = f"{len(hits)} {name} windows are open" if len(hits) > 1 else f"{name} shows unsaved work"
+            raise Stopped(f"{why}: say 'confirm' to close {'them' if len(hits) > 1 else 'it'}")
+        for h, *_ in hits:
+            user32.PostMessageW(h, 0x0010, 0, 0)  # WM_CLOSE
         for _ in range(30):
             await asyncio.sleep(0.1)
-            if not winapi.is_window(hit[0]):
-                return "ok", "window closed"
+            if not any(winapi.is_window(h) for h, *_ in hits):
+                for h, *_ in hits:
+                    self.opened.pop(h, None)
+                return "ok", f"{len(hits)} window(s) closed"
         raise Stopped(f"{name} is asking something (maybe to save): please choose")
 
     async def open_folder(self, name: str) -> tuple[str, str]:
-        """One of the four user folders in File Explorer (a fixed known-folder path, never spoken text)."""
-        path = known_folder(skydive.FOLDERS[skydive._key(name)])
+        """A folder or drive in File Explorer, for viewing only (known folders by their Windows path)."""
+        t = skydive.folder_target(name)
+        path = known_folder(skydive.FOLDERS[t]) if t in skydive.FOLDERS else Path(t or "")
+        if not t or not path.is_dir():
+            raise Stopped(f"there is no folder or drive {name}")
         before = {h for h, *_ in top_windows()}
         subprocess.Popen(["explorer.exe", str(path)], close_fds=True)
         for _ in range(50):
             await asyncio.sleep(0.1)
             fg = winapi.foreground_hwnd()
             if fg and fg not in before and _exe(self._pid(fg)).lower() == "explorer.exe":
-                self.panel.set(action=f"opened {path.name}")
-                return "ok", f"{path.name} folder open"
+                self.opened[fg] = "file explorer"
+                self.panel.set(action=f"opened {path}")
+                return "ok", f"{path} open"
         return "unchecked", ""
+
+    async def open_file(self, query: str) -> tuple[str, str]:
+        """The newest document named like this in Desktop, Documents or Downloads, opened with its app."""
+        roots = [known_folder(skydive.FOLDERS[k]) for k in ("desktop", "documents", "downloads")]
+        f = await asyncio.to_thread(skydive.find_file, query, roots)
+        if not f:
+            raise Stopped(f"I found no file named like '{query}' in Desktop, Documents or Downloads")
+        before = {h for h, *_ in top_windows()}
+        os.startfile(str(f))  # a document (fixed list of types), opened by its normal app
+        self.panel.set(action=f"opened {f.name}")
+        for _ in range(60):
+            await asyncio.sleep(0.1)
+            fg = winapi.foreground_hwnd()
+            if fg and fg not in before:
+                self.opened[fg] = f.stem
+                return "ok", f"opened {f.name} ({f.parent})"
+        return "unchecked", f"started {f.name}"
+
+    def _browser_win(self) -> TargetWindow:
+        for k in ("browser", "edge"):
+            if self.win and self._own(k) and self.win.hwnd == self._own(k).hwnd:
+                return self.win
+        w = self._own("browser") or self._own("edge")
+        if not w:
+            raise Stopped("no browser tab of mine is open")
+        return w
+
+    async def close_tab(self) -> tuple[str, str]:
+        """Close the agent's current tab (Ctrl+W in the agent's own browser window only)."""
+        w = self._browser_win()
+        self.win = w
+        bring_to_front(w.hwnd)
+        await self.ready_window()
+        before = window_title(w.hwnd)
+        er = await asyncio.shield(self.agent.executor.call(
+            self._input, ModelAction(action="key", keys=["ctrl", "w"], target="tab", conf=1.0), None))
+        if er:
+            raise Stopped(er)
+        for _ in range(20):
+            await asyncio.sleep(0.1)
+            if not winapi.is_window(w.hwnd):
+                for k in [k for k, v in self.wins.items() if v.hwnd == w.hwnd]:
+                    del self.wins[k]
+                self.win, self.app = None, ""
+                return "ok", "last tab closed, window gone"
+            if window_title(w.hwnd) != before:
+                return "ok", "tab closed"
+        return "failed", "nothing changed"
+
+    async def open_link(self, st: skydive.PlanStep) -> tuple[str, str]:
+        """The nth link or video, or one by name, found with UI Automation on this laptop (never a
+        screenshot, never keys). Done only when the page really changed."""
+        w = self._browser_win()
+        self.win = w
+        links = await self.agent.executor.call(page_links, w.hwnd, st.query or "link")
+        if st.name:
+            pick = next((x for x in links if all(t in x[0].lower() for t in text.words(st.name))), None)
+        else:
+            pick = links[st.nth - 1] if st.nth and len(links) >= st.nth else None
+        if not pick:
+            raise Stopped(f"I could not find {st.name or f'link {st.nth}'} on this page ({len(links)} links seen)")
+        hit = skydive._has(pick[0], skydive.NEEDS_CONFIRM + ("delete",))
+        if hit:
+            raise Stopped(f"'{pick[0][:40]}' would {hit}: I don't open it by voice")
+        before = window_title(w.hwnd)
+        await self.agent.executor.call(lambda: pick[2].GetInvokePattern().Invoke())
+        for _ in range(60):
+            await asyncio.sleep(0.1)
+            if window_title(w.hwnd) != before:
+                return "ok", f"page changed: {pick[0][:50]}"
+        raise Stopped(f"I pressed '{pick[0][:40]}' but the page did not change")
 
     @staticmethod
     def _pid(hwnd: int) -> int:
@@ -1235,6 +1391,7 @@ class Skydive:
             if fg and (fg not in before or fg != fg0):
                 rec["check2"] = ("ok", "a window opened in front")
                 pid = self._pid(fg)
+                self.opened[fg] = hit[0]
                 if self.full and not is_elevated(pid) and not skydive.private_window(window_title(fg), _exe(pid)):
                     self.win, self.app = TargetWindow(fg, pid), hit[0]  # --full-access: it may click and type here
                     rec["what"] = f"open {hit[0]}"
