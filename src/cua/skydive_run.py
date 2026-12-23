@@ -187,7 +187,7 @@ def notepad_tabs(hwnd: int) -> list[str]:
     return [c.Name for c, _ in auto.WalkControl(root, maxDepth=8) if c.ControlTypeName == "TabItemControl"] if root else []
 
 
-def first_video(hwnd: int, timeout_s: float = 8.0) -> Optional[tuple[str, tuple[int, int, int, int]]]:
+def first_video(hwnd: int, timeout_s: float = 8.0) -> Optional[tuple[str, tuple[int, int, int, int], str]]:
     """UI Automation, no model: the first normal video in a YouTube results page (not a Short, a Mix
     or an ad). Normal search results carry the search's 'pp=' parameter; prefer those."""
     root = auto.ControlFromHandle(hwnd)
@@ -207,7 +207,7 @@ def first_video(hwnd: int, timeout_s: float = 8.0) -> Optional[tuple[str, tuple[
             r = c.BoundingRectangle
             if ("/watch?v=" in url and "/shorts/" not in url and "googleadservices" not in url and name
                     and not name.lower().startswith(("mix", "sponsored")) and r.right - r.left > 200):
-                found.append(("pp=" not in url, name, (r.left, r.top, r.right, r.bottom)))
+                found.append(("pp=" not in url, name, (r.left, r.top, r.right, r.bottom), url))
         if found:
             return min(found, key=lambda f: f[0])[1:]  # stable: the first pp= result, else the first
         time.sleep(0.3)
@@ -516,10 +516,10 @@ class Skydive:
             early, u["spec"] = sp, None
         else:
             self._cancel_early(u)
-        audio = None if kind == "join" or ev.utt_id < 0 else \
-            self.agent.listener.clip_wav(u["start_ns"] - int(0.6e9), ev.t_ns)
+        start = prev["start_ns"] if kind == "join" and prev and prev.get("start_ns") else u["start_ns"]
+        audio = None if ev.utt_id < 0 else self.agent.listener.clip_wav(start - int(0.6e9), ev.t_ns)
         await self.handle(said, speech_end_ns or ev.t_ns, early=early, final_ns=ev.t_ns, joined=kind == "join",
-                          sent0=u["sent0"], audio=audio)
+                          sent0=u["sent0"], audio=audio, start_ns=start)
 
     def _maybe_early(self, u: dict, partial: str) -> None:
         if u["final"]:
@@ -561,17 +561,21 @@ class Skydive:
         return skydive.local_control(s, youtube=self.app == "browser" and "YouTube" in window_title(self.win.hwnd))
 
     def _undecided(self) -> bool:
-        """New speech started after the running command's final and has no words yet, or starts
-        like a correction: wait before executing (the main engine's hold rule)."""
+        """New speech started after the running command's final and has no words yet, starts like a
+        correction, or (within CONT_WINDOW_S) is not a command by itself, so it may be the rest of
+        this one ('Calculate 5.' + 'multiplied by 6.'): wait before executing."""
         since = self.prev["final_ns"] if self.prev else 0
-        return any(u["start_ns"] > since and not u["final"] and (not u["words"].strip() or text.is_continuation(u["words"]))
-                   for u in self.utts.values())
+        win = since + int(text.CONT_WINDOW_S * 1e9)
+        return any(u["start_ns"] > since and not u["final"] and (
+            not u["words"].strip() or text.is_continuation(u["words"])
+            or (u["start_ns"] <= win and not skydive.worth_asking(u["words"]))) for u in self.utts.values())
 
     def _worst(self) -> int:
         return (2 if self.hedge else 1) * (1 + self.agent.s.retries_on_503)
 
     async def handle(self, said: str, t0: int, early: Optional[IntentCall] = None, final_ns: Optional[int] = None,
-                     joined: bool = False, sent0: Optional[int] = None, audio: Optional[bytes] = None) -> None:
+                     joined: bool = False, sent0: Optional[int] = None, audio: Optional[bytes] = None,
+                     start_ns: Optional[int] = None) -> None:
         """A command: it replaces whatever is running, at once."""
         if self.task and not self.task.done():
             self._stop(f"replaced by: {said!r}")
@@ -589,7 +593,7 @@ class Skydive:
         self.stop_reason = None
         r = {"said": said, "t0_ns": t0, "final_ns": final_ns, "joined": joined, "steps": [],
              "requests_before": self.agent.planner.sent if sent0 is None else sent0}  # early calls count too
-        self.prev = {"text": said, "final_ns": final_ns or now_ns(), "r": r}
+        self.prev = {"text": said, "final_ns": final_ns or now_ns(), "r": r, "start_ns": start_ns}
         self.task = asyncio.create_task(self._run(said, t0, confirmed, r, early, audio))
 
     async def _run(self, said: str, t0: int, confirmed: bool, r: dict, early: Optional[IntentCall] = None,
@@ -654,6 +658,9 @@ class Skydive:
                 if st is None:
                     break
                 if r.get("first_step_ms") is None:
+                    held = await hold_for_words(self._undecided, max_s=2.5)  # the rest of the sentence?
+                    if held is not None:
+                        r["held_ms"] = (r.get("held_ms") or 0) + held
                     r["first_step_ms"] = round((now_ns() - t0) / 1e6)
                 ok, why = skydive.vet(st, said)
                 if not ok:
@@ -763,20 +770,24 @@ class Skydive:
             self.win, self.app = None, ""
 
     async def play_youtube(self, query: str, rec: dict) -> None:
-        await self.open(skydive.LocalStep("browser", skydive.search_url("youtube", query), f"search YouTube for {query}"))
+        await self.open(skydive.LocalStep("browser", skydive.search_url("youtube", query), f"search YouTube for {query}"),
+                        settle=False)
         hit = await self.agent.executor.call(first_video, self.win.hwnd, 8.0)
         if not hit:
             raise Stopped("I found no normal video in the YouTube results")
-        name, (l, t, rr, b) = hit
+        name, (l, t, rr, b), url = hit
         px = ((l + rr) // 2, (t + b) // 2)
         await self.ready_window()
-        if root_at(*px) != self.win.hwnd:
-            raise Stopped("the first video is not on screen in the browser window")
+        rec.update(video=name[:80])
+        if root_at(*px) != self.win.hwnd:  # not on screen: open its fixed YouTube address instead
+            if not re.fullmatch(r"https://www\.youtube\.com/watch\?v=[\w-]{6,20}(&[\w=%.-]*)*", url):
+                raise Stopped("the first video is not on screen and its address is not a plain YouTube video")
+            rec["opened_by_address"] = True
+            return await self.open(skydive.LocalStep("browser", url, f"open video {name[:40]}"), settle=False)
         er = await asyncio.shield(self.agent.executor.call(
             self._input, ModelAction(action="click", x=0, y=0, target=name[:60], conf=1.0), px))
         if er:
             raise Stopped(er)
-        rec.update(video=name[:80])
         for _ in range(50):  # the title changes when the video page opens
             await asyncio.sleep(0.1)
             if "results" not in window_title(self.win.hwnd).lower() and window_title(self.win.hwnd).lower().startswith(name[:12].lower()):
@@ -805,7 +816,7 @@ class Skydive:
         if er:
             raise Stopped(er)
 
-    async def open(self, st: skydive.LocalStep) -> None:
+    async def open(self, st: skydive.LocalStep, settle: bool = True) -> None:
         if st.app != "browser" and self.wins.get(st.app) and winapi.is_window(self.wins[st.app].hwnd):
             return await self._ensure(st.app)  # our own window of it is already open
         if st.app == "browser":
@@ -823,7 +834,8 @@ class Skydive:
             if any(p.info["name"] and p.info["name"].lower() == "notepad.exe" for p in psutil.process_iter(["name"])):
                 raise Stopped("Notepad is already open: I won't look at or change your notes")
             args = ["notepad.exe"]
-        before = self.win.hwnd if self.win and st.app == "browser" else None
+        w0 = self.wins.get("browser") if st.app == "browser" else None
+        before = w0.hwnd if w0 and winapi.is_window(w0.hwnd) else None
         old = frozenset() if st.app == "browser" else frozenset(h for h, *_ in top_windows())
         old_title = window_title(before) if before else None
         subprocess.Popen(args, close_fds=True)  # fixed program and fixed https URL; never a shell
@@ -850,7 +862,7 @@ class Skydive:
         # Wait until the window has finished opening: same size for 0.5 s and its centre belongs to it
         # (a new Calculator grows, and its content joins the frame window a moment later).
         last, since = None, time.monotonic()
-        for _ in range(50):
+        for _ in range(0 if hwnd == before else 50):  # a tab in our open browser window: already stable
             rect = winapi.window_rect(hwnd)
             if rect != last:
                 last, since = rect, time.monotonic()
@@ -862,7 +874,7 @@ class Skydive:
             if len(tabs) > 1:
                 self.win = None
                 raise Stopped(f"Notepad restored {len(tabs)} tabs: I won't look at or change your notes")
-        if st.app == "browser":
+        if st.app == "browser" and settle:
             await asyncio.sleep(1.0)  # let the page draw before any screenshot
 
     async def local_step(self, lc: tuple, goal: str, r: dict) -> None:

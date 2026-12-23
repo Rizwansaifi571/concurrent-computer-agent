@@ -363,3 +363,21 @@ def test_r3_10_an_unknown_op_from_the_planner_is_never_run(tmp_path):
         return await call.q.get(), call
     st, call = asyncio.run(go())
     assert st is None and call.error == "SCHEMA_INVALID"
+
+
+def test_r3_11_a_pause_inside_a_command_joins_the_two_halves():
+    """Live: 'Calculate 5.' + 'multiplied by 6.' and 'Open Notepad Android.' + 'Hello world.' were split."""
+    from cua.skydive import decide_final
+    k, s = decide_final("Calculate 5.", 0, False, "multiplied by 6.", int(0.4e9))
+    assert k == "join" and "Calculate 5" in s and "multiplied by 6" in s
+    assert decide_final("Open Notepad Android.", 0, False, "Hello world.", int(0.4e9))[0] == "join"
+    assert decide_final("Calculate 5.", 0, True, "multiplied by 6.", int(0.4e9))[0] == "ignore"   # already acted
+    assert decide_final("Calculate 5.", 0, False, "multiplied by 6.", int(3e9))[0] == "ignore"    # too late
+    assert decide_final("Open calculator.", 0, False, "Close Notepad.", int(0.4e9))[0] == "new"   # a command itself
+
+
+def test_r3_12_no_early_start_on_short_partials():
+    from cua.skydive import sounds_complete
+    for p in ("Open the door.", "Open the YouTube.", "Open my Gmail", "Play romantic song."):
+        assert not sounds_complete(p), p
+    assert sounds_complete("Play romantic song on YouTube.")

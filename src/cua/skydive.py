@@ -175,7 +175,9 @@ def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bo
     if text.is_spoken_stop(new_text):
         return "stop", new_text
     new_text = split_correction_start(new_text)
-    if prev_text and text.is_continuation(new_text) and new_start_ns - prev_final_ns <= text.CONT_WINDOW_S * 1e9:
+    soon = bool(prev_text) and new_start_ns - prev_final_ns <= text.CONT_WINDOW_S * 1e9
+    if soon and (text.is_continuation(new_text) or not worth_asking(new_text)):
+        # a correction, or the rest of a command split by a pause ('Calculate 5.' + 'multiplied by 6.')
         return ("ignore", None) if prev_executed else ("join", text.join_continuation(prev_text, new_text))
     return ("new", new_text) if worth_asking(new_text) else ("ignore", None)
 
@@ -305,6 +307,7 @@ INTENT_WORDS = VERBS | {"calculate", "compute", "write", "close", "launch", "sta
                         "multiply", "add", "subtract", "divide", "put", "note", "jot", "listen", "need", "want"}
 INTENT_NAMES = {"youtube", "google", "calculator", "notepad", "paint", "browser", "edge", "gmail",
                 "wikipedia", "website"}
+MIN_EARLY_WORDS = 4  # shorter partials ("Open the door." for "Open the...") were often wrong
 DANGLING = {"the", "a", "an", "to", "for", "and", "or", "of", "on", "in", "with", "some", "first", "second",
             "play", "open", "search", "write", "type", "calculate", "by", "multiplied", "divided", "plus",
             "minus", "times", "into", "my", "me", "please", "then", "is", "at", "from", "about", "close"}
@@ -372,7 +375,7 @@ def worth_asking(s: str) -> bool:
     if is_command(s):
         return True
     i = 0
-    while i < len(w) and w[i] in LEAD | {"i", "to", "would", "like", "lets", "let", "me"}:
+    while i < len(w) and w[i] in LEAD | {"i", "to", "would", "like", "lets", "let", "me", "and", "also"}:
         i += 1
     return i < len(w) and (w[i] in INTENT_WORDS or bool(INTENT_NAMES & set(w[:4])))
 
@@ -380,7 +383,7 @@ def worth_asking(s: str) -> bool:
 def sounds_complete(partial: str) -> bool:
     """May an early planner call start on this partial? Not when it ends mid-phrase ('play the first')."""
     w = text.words(partial)
-    return len(w) >= 2 and w[-1] not in DANGLING and worth_asking(partial) and not text.has_correction(partial)
+    return len(w) >= MIN_EARLY_WORDS and w[-1] not in DANGLING and worth_asking(partial) and not text.has_correction(partial)
 
 
 def vet(step: PlanStep, transcript: str) -> tuple[bool, str]:
