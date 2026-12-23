@@ -392,3 +392,25 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   but did not remove it. Not solved: stopped after 3 runs.
 - **Stale check** (area diff and control name before a click) passed every live click
   (area diff 0.0); a stale case was not produced live, only in tests.
+
+### Skydive round 3: natural speech (23 Dec 2026)
+
+- **Exact phrases only.** Commands that were not exact local phrases went to the click model,
+  so natural speech failed. Now: instant local commands stay; anything else goes, with the audio
+  clip and the transcript, to the same Gemini model as a planner that returns 1-6 fixed steps
+  (or "not a command" / "needs login"). It never sees the screen; only a `click` step uses the
+  screenshot model, and only to choose where. Audio accepted (checked with 1 call). With the
+  Indian English test voice the recogniser wrote "Kaya Bot High" and "Notepad Android"; with the
+  audio the planner still got "Kya Baat Hai" and "write hello world".
+- **Crash on a 503 retry.** `EventLog.emit() got multiple values for keyword 'attempt'`: our trace
+  key clashed with the retry log line. Renamed (test).
+- **A pause splits a command.** "Calculate five ... multiplied by six" arrived as "Calculate 5." +
+  "multiplied by 6."; the second half was ignored and 5 was calculated. Fix: a follow-up that is
+  not a command by itself, within 2 s and before anything ran, joins the first; step 1 waits for
+  it (tests). Cost: the cut first call is wasted (1 request).
+- **Short early starts were wrong.** Partials like "Open the door." (for "Open the...") started
+  planner calls. Early start now needs 4+ words and a complete-sounding end (tests).
+- **Notepad keeps unsaved text.** After the agent closed its Notepad (no save, no discard),
+  Windows 11 Notepad reopened that text as a "Modified" tab, so the next "new" Notepad was not
+  empty. The agent now types only into one unmodified tab, and otherwise refuses and says why.
+  The earlier text stays in Notepad until the user closes that tab.
