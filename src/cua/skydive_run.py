@@ -292,8 +292,12 @@ def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
     if c is None:
         doc, _url = page_document(hwnd)
         root = doc or auto.ControlFromHandle(hwnd)
-        cond = uia_core._AutomationClient.instance().IUIAutomation.CreatePropertyCondition(
-            auto.PropertyId.ControlTypeProperty, auto.ControlType.ButtonControl)
+        ua = uia_core._AutomationClient.instance().IUIAutomation
+        names = ua.CreateFalseCondition()
+        for n in ("Pause (k)", "Play (k)", "Pause", "Play"):  # filtered by UI Automation itself: fast on big pages
+            names = ua.CreateOrCondition(names, ua.CreatePropertyCondition(auto.PropertyId.NameProperty, n))
+        cond = ua.CreateAndCondition(ua.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty,
+                                                                auto.ControlType.ButtonControl), names)
         try:
             arr = root.Element.FindAll(4, cond)
         except comtypes_error:
@@ -1769,6 +1773,8 @@ class Skydive:
                         return
                     # just after a video starts the button may not react: the player's own key once, then check
                     self.log.emit("skydive_player_button_ignored", want=want, before=now, after=after)
+                    if not after:  # state unknown: never toggle blindly
+                        raise Stopped("I can't read the player's state after pressing: please check it")
                     r["player_fallback"] = f"button ignored ({now!r} -> {after!r}): pressed k"
             if arg in ("k", "m", "f"):
                 focused = await self.agent.executor.call(lambda: getattr(auto.GetFocusedControl(), "ControlTypeName", ""))
