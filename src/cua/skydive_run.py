@@ -307,18 +307,40 @@ def default_browser_exe() -> Optional[str]:
         return None
 
 
+def page_document(hwnd: int) -> tuple[Optional[object], str]:
+    """The web page's document in a browser window (the largest one with an address; Edge also has
+    nameless documents in its own toolbar), and its address."""
+    ua = uia_core._AutomationClient.instance().IUIAutomation
+    cond = ua.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, auto.ControlType.DocumentControl)
+    best = (None, "", -1)
+    for _ in range(10):
+        try:
+            arr = auto.ControlFromHandle(hwnd).Element.FindAll(4, cond)
+            for i in range(arr.Length):
+                d = auto.Control.CreateControlFromElement(arr.GetElement(i))
+                try:
+                    url = d.GetValuePattern().Value or ""
+                except (comtypes_error, AttributeError):
+                    url = ""
+                r = d.BoundingRectangle
+                area = r.width() * r.height()
+                if url.startswith("http") and area > best[2]:
+                    best = (d, url, area)
+        except comtypes_error:
+            pass
+        if best[0] is not None:
+            return best[0], best[1]
+        time.sleep(0.2)
+    return None, ""
+
+
 def page_links(hwnd: int, kind: str = "link", buttons: bool = False) -> list[tuple[str, str, object]]:
     """Links on the page in our browser window, in page order: (name, url, control). 'video' = YouTube
     videos; 'link' = links that leave the site (search results first), else all links. Read on this
     laptop with UI Automation; nothing is sent anywhere."""
-    root = auto.ControlFromHandle(hwnd)
-    doc = root.DocumentControl(searchDepth=12)
-    if not doc.Exists(1.0, 0.1):
+    doc, page = page_document(hwnd)
+    if doc is None:
         return []
-    try:
-        page = doc.GetValuePattern().Value or ""
-    except (comtypes_error, AttributeError):
-        page = ""
     ua = uia_core._AutomationClient.instance().IUIAutomation
     cond = ua.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, auto.ControlType.HyperlinkControl)
     if buttons:
@@ -329,7 +351,7 @@ def page_links(hwnd: int, kind: str = "link", buttons: bool = False) -> list[tup
     except comtypes_error:
         return []
     out, seen = [], set()
-    for i in range(arr.Length):
+    for i in range(min(arr.Length, 400)):  # page order; the first few hundred are enough
         try:
             c = auto.Control.CreateControlFromElement(arr.GetElement(i))
             name = (c.Name or "").strip()
@@ -1624,7 +1646,7 @@ class Skydive:
             args = ["notepad.exe", str(self.note)]
         w0 = self.wins.get("browser") if st.app == "browser" else None
         before = w0.hwnd if w0 and winapi.is_window(w0.hwnd) else None
-        old = frozenset() if st.app in ("browser", "notepad") else frozenset(h for h, *_ in top_windows())
+        old = frozenset() if st.app in ("browser", "edge", "notepad") else frozenset(h for h, *_ in top_windows())
         old_title = window_title(before) if before else None
         subprocess.Popen(args, close_fds=True)  # fixed program and fixed https URL; never a shell
         found = None
