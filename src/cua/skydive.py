@@ -97,7 +97,8 @@ def refused_goal(goal: str) -> Optional[str]:
     return f"I don't do '{hit}' tasks (passwords, sign-ins, payments, deleting, settings)" if hit else None
 
 
-def check_step(action: ModelAction, goal: str, control_name: str = "", confirmed: bool = False) -> Verdict:
+def check_step(action: ModelAction, goal: str, control_name: str = "", confirmed: bool = False,
+               full: bool = False) -> Verdict:
     """May this model action run in the allowed app window? Screen text is untrusted: the model's
     target and the control's real name (UI Automation) are both checked against refused words."""
     a = action.action
@@ -111,7 +112,7 @@ def check_step(action: ModelAction, goal: str, control_name: str = "", confirmed
         hit = _has(where, REFUSED)
         if hit:
             return Verdict(False, "REFUSED", f"'{hit}' is not allowed (seen in {where[:40]!r})")
-    if a == "key" and tuple(sorted(k.lower() for k in action.keys or [])) not in KEYS:
+    if a == "key" and tuple(sorted(k.lower() for k in action.keys or [])) not in (KEYS | FULL_KEYS if full else KEYS):
         return Verdict(False, "POLICY_DENY", f"keys {action.keys} not allowlisted")
     if a == "type" and not text.text_allowed(action.text or "", goal):
         return Verdict(False, "POLICY_DENY", "typed text does not come from the spoken instruction")
@@ -232,7 +233,8 @@ def is_stale(area_diff: float, max_diff: float, name_then: str, name_now: str) -
 # ---------- round 3: natural speech -> a plan of fixed steps (the planner never sees the screen) ----------
 
 OPS = ("open_app", "open_site", "search", "play_youtube", "calculate", "write", "click", "scroll", "key",
-       "close_window", "set_volume", "create_folder", "switch_to", "screenshot", "minimise_all", "open_settings")
+       "close_window", "set_volume", "create_folder", "switch_to", "screenshot", "minimise_all", "open_settings",
+       "close_tabs", "open_folder")
 
 
 class PlanStep(BaseModel):
@@ -407,19 +409,20 @@ def sounds_complete(partial: str) -> bool:
     return len(w) >= MIN_EARLY_WORDS and w[-1] not in DANGLING and worth_asking(partial) and not text.has_correction(partial)
 
 
-def vet(step: PlanStep, transcript: str) -> tuple[bool, str]:
-    """Is this planned step allowed? (ok, plain-words reason when not)."""
+def vet(step: PlanStep, transcript: str, full: bool = False) -> tuple[bool, str]:
+    """Is this planned step allowed? (ok, plain-words reason when not). full = --full-access:
+    any app or site (login sites open; the user logs in), normal shortcuts, the four user folders."""
     op = step.op
     if op == "open_app":
         if not (step.app or "").strip() or APP_DENY.search(step.app):
             return False, f"I don't open {step.app or 'that'} (terminals, Settings, registry tools, uninstallers)"
-        if needs_login(step.app):
+        if needs_login(step.app) and not full:
             return False, LOGIN_MSG
     elif op in ("open_site", "search"):
         name = step.site or ("google" if op == "search" else "")
         if not name.strip():
             return False, "no site named"
-        if needs_login(name) or (op == "search" and needs_login(step.query or "") and not step.site):
+        if not full and (needs_login(name) or (op == "search" and needs_login(step.query or "") and not step.site)):
             return False, LOGIN_MSG
         if op == "search" and not (step.query or "").strip():
             return False, "nothing to search for"
@@ -435,8 +438,13 @@ def vet(step: PlanStep, transcript: str) -> tuple[bool, str]:
             return False, f"I don't click '{hit}'"
     elif op == "scroll" and step.direction not in ("up", "down"):
         return False, "scroll up or down?"
-    elif op == "key" and ((step.key or "").lower(),) not in KEYS:
-        return False, f"the key {step.key!r} is not allowed"
+    elif op == "key" and key_combo(step.key) not in (KEYS | FULL_KEYS if full else KEYS):
+        return False, f"the key {step.key!r} is not allowed" + ("" if full else " (more shortcuts with --full-access)")
+    elif op == "open_folder" and not (full and _key(step.name) in FOLDERS):
+        return False, ("I only open Desktop, Documents, Downloads and Pictures" if full
+                       else "opening folders needs --full-access")
+    elif op == "close_tabs" and not (step.query or "").strip():
+        return False, "close which tabs?"
     elif op == "close_window" and not (step.app or "").strip():
         return False, "close which window?"
     elif op == "create_folder" and not folder_ok(step.name or ""):
@@ -747,3 +755,39 @@ def checklist_mismatch(item: int, st: PlanStep) -> Optional[str]:
         if "ai" not in w and "artificial intelligence" not in " ".join(w):
             return f"searched {q!r}, the checklist says AI news"
     return None
+
+
+
+# ---------- round 6: --full-access (off by default) ----------
+
+# Normal browser and Windows shortcuts: new / next / previous / reopened tab, close tab, back,
+# forward, refresh, address bar, find, Start menu. Never Shift+Delete (permanent delete).
+FULL_KEYS = {tuple(sorted(c.split("+"))) for c in (
+    "ctrl+t", "ctrl+shift+t", "ctrl+tab", "ctrl+shift+tab", "ctrl+w", "alt+left", "alt+right", "f5", "ctrl+r",
+    "ctrl+l", "ctrl+f", "win", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "pageup", "pagedown")}
+FOLDERS = {"desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}", "documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+           "downloads": "{374DE290-123F-4565-9164-39C4925E467B}", "pictures": "{33E28130-4E1E-4676-835A-98395C3BC3BB}"}
+LOGIN_NOTE = "please log in yourself"
+# Never screenshot these for Gemini: password managers, banking, email and chat.
+_PRIVATE = re.compile(r"1password|bitwarden|lastpass|keepass|dashlane|keeper|enpass|password|\bbank|netbanking|"
+                      r"paypal|paytm|phonepe|gmail|outlook|inbox|\bmail\b|thunderbird|whatsapp|telegram|signal|"
+                      r"slack|teams|discord|messenger|skype|wechat|instagram|facebook", re.I)
+
+
+def key_combo(key: Optional[str]) -> tuple:
+    return tuple(sorted(k.strip() for k in (key or "").lower().split("+") if k.strip()))
+
+
+def login_note(st: PlanStep) -> Optional[str]:
+    """With --full-access a login site or app is opened; then the user logs in, never the agent."""
+    name = st.site if st.op in ("open_site", "search") else st.app if st.op == "open_app" else None
+    return LOGIN_NOTE if name and needs_login(name) else None
+
+
+def private_window(title: str, exe: str) -> bool:
+    return bool(_PRIVATE.search(title or "") or _PRIVATE.search(exe or ""))
+
+
+def needs_confirm(st: PlanStep, own: bool) -> bool:
+    """Closing a window the agent did not open needs a spoken 'confirm' (screen text never counts)."""
+    return st.op == "close_window" and not own

@@ -646,3 +646,76 @@ def test_r5_11_skydive_hears_with_medium_and_the_command_keyterms_main_engine_un
     from cua.skydive_run import SPEECH_ARCH
     assert SPEECH_ARCH == "medium" and Settings().asr_arch == "small"   # bench/results/skydive_asr_compare.jsonl
     assert {"Notepad", "Kya Baat Hai", "AI news"} <= set(SPEECH_KEYTERMS)
+
+
+# ---------- round 6: wider permissions (--full-access) and fixes from the voice test ----------
+
+def test_r6_1_full_access_allows_more_but_never_the_dangerous_things():
+    from cua.skydive import PlanStep as P, vet
+    for st in (P(op="open_site", site="Spotify"), P(op="open_site", site="Gmail"), P(op="open_app", app="Spotify"),
+               P(op="key", key="ctrl+t"), P(op="key", key="ctrl+shift+t"), P(op="key", key="ctrl+tab"),
+               P(op="key", key="alt+left"), P(op="key", key="f5"), P(op="key", key="win"),
+               P(op="open_folder", name="Pictures"), P(op="open_folder", name="Downloads")):
+        assert vet(st, "x", full=True)[0], st
+        assert not vet(st, "x")[0], st                                  # off by default
+    for st in (P(op="open_app", app="PowerShell"), P(op="open_app", app="Registry Editor"),
+               P(op="open_app", app="Windows Security"), P(op="key", key="shift+delete"),
+               P(op="open_folder", name="C:\\Windows"), P(op="search", site="Amazon", query="buy now pay")):
+        assert not vet(st, "x", full=True)[0], st
+
+
+def test_r6_2_login_sites_open_with_full_access_and_ask_the_user_to_log_in():
+    from cua.skydive import PlanStep as P, login_note
+    assert login_note(P(op="open_site", site="Gmail")) == "please log in yourself"
+    assert login_note(P(op="open_site", site="Wikipedia")) is None
+
+
+def test_r6_3_no_screenshot_of_password_managers_banking_email_or_chat():
+    from cua.skydive import private_window
+    for t in ("Inbox (3) - me@gmail.com - Gmail", "WhatsApp", "Bitwarden", "HDFC Bank NetBanking", "Outlook", "Slack | general"):
+        assert private_window(t, "chrome.exe"), t
+    assert private_window("anything", "1password.exe") and private_window("x", "telegram.exe")
+    assert not private_window("YouTube - Google Chrome", "chrome.exe")
+
+
+def test_r6_4_two_or_more_words_go_to_gemini_the_local_filter_only_while_a_video_plays():
+    from cua.skydive import decide_final
+    for s in ("I said pause the song", "Right hello world five times", "What is the song?", "Open on windows"):
+        assert decide_final(None, 0, False, s, 0)[0] == "new", s
+    assert decide_final(None, 0, False, "Okay", 0)[0] == "ignore"
+    assert decide_final(None, 0, False, "I love this song", 0, strict=True)[0] == "ignore"   # a video is playing
+    assert decide_final("Play the song", 0, True, "I said pause the song", int(1e9))[0] == "new"
+
+
+def test_r6_5_spoken_fixes_notebook_drive_to_right_i_said():
+    from cua.skydive import fix_words, quick
+    assert fix_words("Open notebook, And drive to hello world 5 times") == "Open Notepad, And write hello world 5 times"
+    assert fix_words("right hello world") == "write hello world"
+    assert fix_words("turn right") == "turn right" and fix_words("I said pause the song") == "pause the song"
+    assert quick(fix_words("Open notebook"))[0].app == "Notepad"
+
+
+def test_r6_6_new_ops_close_tabs_open_edge_folders_window_screenshot():
+    from cua.skydive import quick
+    assert [(s.op, s.query) for s in quick("Close the YouTube tabs")] == [("close_tabs", "YouTube")]
+    assert [(s.op, s.app) for s in quick("Open Edge")] == [("open_app", "edge")]
+    assert [(s.op, s.name) for s in quick("go to pictures")] == [("open_folder", "Pictures")]
+    assert [(s.op, s.app) for s in quick("Take a screenshot of only Notepad")] == [("screenshot", "Notepad")]
+    assert quick("show the desktop")[0].op == "minimise_all"
+
+
+def test_r6_7_play_and_pause_say_what_they_want_and_skip_when_already_so():
+    from cua.skydive import player_want
+    assert player_want("play the song") == "Play" and player_want("Pause the song") == "Pause"
+    assert player_want("post a song") == "Pause" and player_want("resume") == "Play"
+
+
+def test_r6_8_close_a_window_the_agent_did_not_open_needs_confirm():
+    from cua.skydive import PlanStep as P, needs_confirm
+    assert needs_confirm(P(op="close_window", app="Spotify"), own=False)
+    assert not needs_confirm(P(op="close_window", app="notepad"), own=True)
+
+
+def test_r6_9_known_folders_only():
+    from cua.skydive import FOLDERS
+    assert set(FOLDERS) == {"desktop", "documents", "downloads", "pictures"}

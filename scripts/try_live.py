@@ -201,6 +201,8 @@ if __name__ == "__main__":
     p.add_argument("--github-user", default=None, help="skydive: your GitHub username (checklist item 9)")
     p.add_argument("--save-audio", action="store_true",
                    help="skydive: keep each command's clip and what was heard in .skydive/audio (local only)")
+    p.add_argument("--full-access", action="store_true",
+                   help="skydive: any app or site, normal shortcuts, user folders; risky steps need a spoken 'confirm'")
     p.add_argument("--voice", choices=("male", "female"), default="male", help="skydive --speak: synthetic Indian voice")
     p.add_argument("--gap", type=float, default=0, help="skydive --say: seconds between commands (0 = wait for each)")
     try:

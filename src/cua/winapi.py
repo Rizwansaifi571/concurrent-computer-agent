@@ -127,7 +127,7 @@ user32.SendInput.restype = wintypes.UINT
 VK = {"enter": 0x0D, "tab": 0x09, "escape": 0x1B, "esc": 0x1B, "backspace": 0x08, "space": 0x20,
       "delete": 0x2E, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
       "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
-      "ctrl": 0x11, "shift": 0x10, "alt": 0x12}
+      "ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "f5": 0x74}
 EXTENDED = {"delete", "home", "end", "pageup", "pagedown", "left", "up", "right", "down"}
 
 
