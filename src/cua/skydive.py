@@ -817,14 +817,15 @@ def needs_confirm(st: PlanStep, own: bool) -> bool:
 
 
 
-_I_SAID = re.compile(r"^\s*(?:i said|i say|i told you)\b[\s,:]*", re.I)
+_I_SAID = re.compile(r"^\s*(?:(?:i )?said|i say|i told you)\b[\s,:]*", re.I)
+_COPEN = re.compile(r"^\s*c[oa]p[ei]n\b", re.I)  # medium model: 'Copen Google Chrome' for 'Open ...'
 _WRITE = re.compile(r"(^|\b(?:and|then)\s+|,\s*)(?:drive to|drive|right|rite)\s+(?!click)", re.I)
 
 
 def fix_words(s: str) -> str:
     """Words the recogniser often gets wrong for this user, fixed before anything else:
     'notebook' = Notepad, 'drive to' / 'right' at the start of a command = write, a leading 'I said'."""
-    s = _I_SAID.sub("", s or "")
+    s = _COPEN.sub("open", _I_SAID.sub("", s or ""))
     s = re.sub(r"\bnote ?book\b", "Notepad", s, flags=re.I)
     return _WRITE.sub(lambda m: m.group(1) + "write ", s)
 

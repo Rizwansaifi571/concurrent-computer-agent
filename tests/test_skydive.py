@@ -728,3 +728,9 @@ def test_r6_10_every_op_has_a_panel_label():
     src = inspect.getsource(Skydive.step)
     for op in OPS:
         assert f'"{op}":' in src, op
+
+
+def test_r6_11_more_mishearings_from_the_live_run():
+    from cua.skydive import fix_words
+    assert fix_words("Said pause the song") == "pause the song"
+    assert fix_words("Copen notebook") == "open Notepad" and fix_words("Copin calculator") == "open calculator"
