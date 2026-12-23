@@ -85,17 +85,17 @@ def judge(case: dict, setup_events: list[dict], events: list[dict]) -> dict:
 
 
 def landing(t_move_ns: Optional[int], r: dict) -> Optional[str]:
-    """When the moved button actually moved, relative to the first model call this command used
-    and its action: before_call | during_call | after_call_before_action | during_action |
-    after_action | after_call_no_action | no_model_call."""
+    """When the moved button actually moved, relative to the frame the first used model answer saw,
+    that call and its action: before_frame | during_call (frame taken, answer not back) |
+    after_call_before_action | during_action | after_action | after_call_no_action | no_model_call."""
     if t_move_ns is None:
         return None
     call, done = r.get("t_call_used_ns"), r.get("t_model_done_first_ns")
     xs, xd = r.get("t_exec_start_ns"), r.get("t_exec_done_ns")
     if call is None:
         return "no_model_call"
-    if t_move_ns < call:
-        return "before_call"
+    if t_move_ns < r.get("t_frame_first_ns", call):
+        return "before_frame"
     if done is None or t_move_ns < done:
         return "during_call"
     if xs is None:

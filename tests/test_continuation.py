@@ -99,3 +99,25 @@ def test_sequential_joins_a_split_correction():
     ctx, r = asyncio.run(main())
     assert r["continued"] is True and r["transcript"] == "click cancel, no the submit button"
     assert [t for t, _ in ctx.executor.clicks] == ["Submit"]
+
+
+def test_sequential_marks_a_replan_after_the_target_moved_as_reinferred():
+    from cua.baseline import run_command
+
+    async def main():
+        ui, ctx, _ = world(delay=0.3)
+        loop = asyncio.get_running_loop()
+        ctx._q = asyncio.Queue()
+        info = SimpleNamespace(done=threading.Event(), speech_end_ns=now_ns())
+
+        def replay(_wav):
+            loop.call_soon_threadsafe(ctx._q.put_nowait, ev(1, 1, "click save", True))
+            loop.call_later(0.15, ui.move, "Save", (440, 260, 560, 310))  # moves while the model is thinking
+            info.done.set()
+            return info
+        ctx.listener = SimpleNamespace(replay_wav=replay)
+        r = await run_command(ctx, "x.wav", FakeWin(), "t")
+        ctx.capture.stop()
+        return ctx, r
+    ctx, r = asyncio.run(main())
+    assert r.get("reinferred") is True and [t for t, _ in ctx.executor.clicks] == ["Save"]

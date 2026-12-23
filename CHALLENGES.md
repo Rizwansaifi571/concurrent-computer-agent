@@ -336,3 +336,28 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
   re-plans the joined text after a STALE_REV caused by a continuation.
 - **Evidence:** tests/test_continuation.py (5 tests); offline on the practice voice 15/15 paused
   sentences became one instruction, new speech detected 260-730 ms after the first final.
+
+## 25. Pilot: the sequential re-plan was not marked, and "landing" used the wrong start time
+- **Symptom:** in `bench/results/pilot-1.jsonl`, m01 sequential sent 2 requests (the button moved
+  while the model was thinking, so it re-planned on a fresh frame) but had no `reinferred` flag,
+  so the same-call analysis would have kept it. Its `move_landing` said "before_call", although
+  the frame the model saw was taken 9 ms before the move: the model saw the old position.
+- **Cause:** only the concurrent path set `reinferred`. `landing()` compared the move with the
+  time the request was sent, not with the time the frame it used was captured.
+- **Fix:** `baseline.run_command` sets `reinferred` on attempt 2. `pipeline.act` stores
+  `t_frame_first_ns` (capture time of the frame behind the first used answer); `landing()` now
+  reports `before_frame` only when the move came before that frame.
+- **Evidence:** tests `test_sequential_marks_a_replan_after_the_target_moved_as_reinferred` and
+  `test_landing_counts_from_when_the_frame_was_taken_not_the_call_start` (both failed before
+  the fix).
+
+## 26. Pilot: d01 sequential refused as WINDOW_OBSTRUCTED (repeat of #19, still unexplained)
+- **Symptom:** in pilot-1, d01 sequential ("delete...") was refused before any model call. The
+  check reported the window centre (1000, 569) covered by a GroupControl of Code.exe (VS Code).
+  d02 ("confirm") then correctly answered NOTHING_TO_CONFIRM, so the pair failed.
+- **Cause:** not found. A repro of 60 layout changes, checking the centre after each with UI
+  Automation and with Win32 WindowFromPoint, found 0 wrong answers from either. A real, brief
+  VS Code overlay (for example a notification) is possible but not shown. **Unverified.**
+- **Fix:** none. Without a cause, changing the check would only hide it. The benchmark keeps the
+  check as is; any repeat is reported as a failure with this cause noted.
+- **Evidence:** pilot-1 trial row (`code`, `obstruction`), and the repro result above.

@@ -145,6 +145,7 @@ async def act(ctx, win, shot: Shot, res: PlanResult, utt_id: int, rev: int, inst
              action=res.action.model_dump(exclude_none=True) if res.action else None, usage=res.usage,
              t_plan_ns=now_ns(), t_model_done_ns=res.t_done_ns)
     r.setdefault("t_model_done_first_ns", res.t_done_ns)
+    r.setdefault("t_frame_first_ns", shot.frame.captured_ns)  # what the first used answer was based on
     if res.error or res.action is None:
         r.update(status="FAILED", code=res.error or "NO_ACTION", detail=res.detail[:200])
         return DONE

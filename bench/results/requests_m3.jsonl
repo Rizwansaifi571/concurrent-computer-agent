@@ -6,3 +6,14 @@
 {"wall": "2026-12-22T20:03:35+00:00", "source": "run_bench", "run": "smoke-a1-split", "sent": 1}
 {"wall": "2026-12-22T20:03:44+00:00", "source": "run_bench", "run": "smoke-a1-split", "sent": 2}
 {"wall": "2026-12-22T20:15:40+00:00", "source": "try_live", "run": "live-cd273d", "sent": 9, "dry_run": true}
+{"wall": "2026-12-23T07:44:36+00:00", "source": "run_bench", "run": "pilot-1", "sent": 1}
+{"wall": "2026-12-23T07:44:44+00:00", "source": "run_bench", "run": "pilot-1", "sent": 2}
+{"wall": "2026-12-23T07:44:50+00:00", "source": "run_bench", "run": "pilot-1", "sent": 2}
+{"wall": "2026-12-23T07:44:58+00:00", "source": "run_bench", "run": "pilot-1", "sent": 2}
+{"wall": "2026-12-23T07:45:46+00:00", "source": "run_bench", "run": "pilot-1", "sent": 2}
+{"wall": "2026-12-23T07:45:53+00:00", "source": "run_bench", "run": "pilot-1", "sent": 1}
+{"wall": "2026-12-23T07:45:59+00:00", "source": "run_bench", "run": "pilot-1", "sent": 2}
+{"wall": "2026-12-23T07:47:02+00:00", "source": "run_bench", "run": "pilot-1", "sent": 1}
+{"wall": "2026-12-23T07:47:10+00:00", "source": "run_bench", "run": "pilot-1", "sent": 1}
+{"wall": "2026-12-23T07:48:23+00:00", "source": "run_bench", "run": "pilot-1", "sent": 1}
+{"wall": "2026-12-23T07:48:32+00:00", "source": "run_bench", "run": "pilot-1", "sent": 1}

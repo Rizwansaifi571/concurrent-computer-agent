@@ -62,11 +62,18 @@ def test_judge_none_expected():
 
 
 def test_landing_classes():
-    r = {"t_call_used_ns": 100, "t_model_done_first_ns": 200, "t_exec_start_ns": 300, "t_exec_done_ns": 310}
-    assert [landing(t, r) for t in (50, 150, 250, 305, 400)] == [
-        "before_call", "during_call", "after_call_before_action", "during_action", "after_action"]
+    r = {"t_frame_first_ns": 90, "t_call_used_ns": 100, "t_model_done_first_ns": 200, "t_exec_start_ns": 300,
+         "t_exec_done_ns": 310}
+    assert [landing(t, r) for t in (50, 95, 150, 250, 305, 400)] == [
+        "before_frame", "during_call", "during_call", "after_call_before_action", "during_action", "after_action"]
     assert landing(None, r) is None
     assert landing(5, {}) == "no_model_call"
+
+
+def test_landing_counts_from_when_the_frame_was_taken_not_the_call_start():
+    # pilot-1 m01 sequential: frame at 303 ms, move at 312 ms, call at 332 ms -> the model saw the OLD position
+    r = {"t_frame_first_ns": 303, "t_call_used_ns": 332, "t_model_done_first_ns": 2400}
+    assert landing(312, r) == "during_call"
 
 
 # ---- resume ----

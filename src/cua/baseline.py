@@ -189,6 +189,8 @@ async def run_command(agent: Agent, wav: Path, win: TargetWindow, case: str) -> 
                 r.update(status="REJECTED", code=rejected.code, reason=rejected.reason)
                 break
             r["requests"] += 1
+            if attempt == 2:
+                r["reinferred"] = True
             r.setdefault("t_call_used_ns", now_ns())
             res = await plan_final(agent, win, shot, instruction, tr, "final")
             if await act(agent, win, shot, res, cur.utt_id, cur.rev, instruction, confirmed, tr, r, attempt,
@@ -205,7 +207,8 @@ async def run_command(agent: Agent, wav: Path, win: TargetWindow, case: str) -> 
             break
         said = text.join_continuation(said, nxt.text)
         log.emit("continuation", text=nxt.text, joined=said, **tr)
-        for k in ("status", "code", "reason", "newer", "t_call_used_ns", "t_model_done_first_ns", "t_exec_start_ns"):
+        for k in ("status", "code", "reason", "newer", "t_call_used_ns", "t_frame_first_ns", "t_model_done_first_ns",
+                  "t_exec_start_ns"):
             r.pop(k, None)
         r.update(continued=True, first_transcript=final.text, transcript=said, t_final_ns=nxt.t_ns)
         cur = nxt
