@@ -7,8 +7,11 @@ feeding happens on this module's thread and never blocks capture or inference.
 """
 from __future__ import annotations
 
+import collections
+import io
 import itertools
 import queue
+import wave
 import threading
 import time
 from dataclasses import dataclass, field
@@ -79,6 +82,26 @@ class SpeechListener:
         self.on_event = on_event
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
+        self._ring: collections.deque = collections.deque(maxlen=400)  # (t_ns at block end, samples, rate)
+
+    def _keep(self, samples: np.ndarray, sr: int) -> None:
+        """Remember recent audio (about 20 s) so a command's clip can go to the Skydive planner."""
+        self._ring.append((time.perf_counter_ns(), samples, sr))
+
+    def clip_wav(self, t_from_ns: int, t_to_ns: int) -> Optional[bytes]:
+        """16-bit mono WAV of the audio heard between two times, or None if there is none."""
+        blocks = [(s, sr) for t, s, sr in list(self._ring) if t_from_ns <= t <= t_to_ns]
+        if not blocks:
+            return None
+        sr = blocks[0][1]
+        pcm = (np.clip(np.concatenate([s for s, r in blocks if r == sr]), -1, 1) * 32767).astype("<i2")
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(pcm.tobytes())
+        return buf.getvalue()
 
     def _new_stream(self):
         stream = self._tr.create_stream(update_interval=self._update_interval)
@@ -108,6 +131,7 @@ class SpeechListener:
                     if float(np.sqrt(np.mean(chunk ** 2))) > energy:
                         info.speech_end_ns = info.t0_ns + int((s + len(chunk)) / sr * 1e9)
                     stream.add_audio(chunk.tolist(), sr)
+                    self._keep(chunk, sr)
                 info.feed_done_ns = time.perf_counter_ns()
                 stream.stop()
             finally:
@@ -137,6 +161,7 @@ class SpeechListener:
                     if float(np.sqrt(np.mean(block ** 2))) > 0.01:  # speech-end estimate (Skydive timing)
                         self.last_voice_ns = time.perf_counter_ns()
                     stream.add_audio(block.tolist(), 16000)
+                    self._keep(block, 16000)
             stream.stop()
             stream.close()
 

@@ -25,8 +25,11 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Optional
 
+import httpx2
 import psutil
 import uiautomation as auto
+import uiautomation.uiautomation as uia_core
+from google.genai import errors, types
 
 from . import skydive, text, winapi
 from .asr import TranscriptEvent
@@ -40,7 +43,9 @@ from .protocol import ModelAction, norm_to_px
 
 PROFILE = ROOT / ".skydive" / "edge-profile"
 LEDGER = ROOT / "bench" / "results" / "requests_skydive.jsonl"
-DAY_CAP = 60
+DAY_CAP = 140
+INTENT_TIMEOUT_S = 8.0
+SPEECH_VOICE = ("zipvoice_indian_male", "en-us")  # Moonshine TTS, Indian English
 EARLY_STABLE_S = 0.15  # an early start needs the partial text unchanged this long
 SKY_SYSTEM = (
     "You operate one allowed application window on a Windows PC for a user who speaks commands. "
@@ -56,7 +61,7 @@ SKY_SYSTEM = (
     "down, use 5). For 'key', use names like 'enter', 'space' or 'k'. 'target' is the visible "
     "label of the element (for a video, its title; for a symbol button, its symbol, e.g. '='); never empty."
 )
-LABEL = {"browser": "browser", "calculator": "Calculator", "notepad": "Notepad"}
+LABEL = {"browser": "browser", "calculator": "Calculator", "notepad": "Notepad", "paint": "Paint"}
 EDGE_PATHS = [Path(os.environ.get(v, d)) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
               for v, d in (("ProgramFiles(x86)", r"C:\Program Files (x86)"), ("ProgramFiles", r"C:\Program Files"))]
 
@@ -75,6 +80,7 @@ user32.GetAncestor.restype = wintypes.HWND
 user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
 user32.SetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_long)
 user32.SetWindowDisplayAffinity.argtypes = (wintypes.HWND, wintypes.DWORD)
+user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 _ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 
@@ -134,7 +140,7 @@ def find_window(app: str, skip: frozenset = frozenset()) -> Optional[tuple[int, 
             continue
         if (app == "browser" and cls.startswith("Chrome_WidgetWin") and _ours_edge(pid)) or \
                 (app == "calculator" and cls == "ApplicationFrameWindow" and "Calculator" in title) or \
-                (app == "notepad" and cls == "Notepad"):
+                (app == "notepad" and cls == "Notepad") or (app == "paint" and cls == "MSPaintApp"):
             return h, pid, title
     return None
 
@@ -179,6 +185,54 @@ def notepad_tabs(hwnd: int) -> list[str]:
     """Tab names in a Notepad window (Windows 11 Notepad restores earlier tabs)."""
     root = auto.ControlFromHandle(hwnd)
     return [c.Name for c, _ in auto.WalkControl(root, maxDepth=8) if c.ControlTypeName == "TabItemControl"] if root else []
+
+
+def first_video(hwnd: int, timeout_s: float = 8.0) -> Optional[tuple[str, tuple[int, int, int, int]]]:
+    """UI Automation, no model: the first normal video in a YouTube results page (not a Short, a Mix
+    or an ad). Normal search results carry the search's 'pp=' parameter; prefer those."""
+    root = auto.ControlFromHandle(hwnd)
+    cond = uia_core._AutomationClient.instance().IUIAutomation.CreatePropertyCondition(
+        auto.PropertyId.ControlTypeProperty, auto.ControlType.HyperlinkControl)
+    end = time.monotonic() + timeout_s
+    while root and time.monotonic() < end:
+        arr = root.Element.FindAll(4, cond)  # TreeScope_Descendants; the first call builds Edge's tree
+        found = []
+        for i in range(arr.Length):
+            c = auto.Control.CreateControlFromElement(arr.GetElement(i))
+            name = (c.Name or "").strip()
+            try:
+                url = c.GetValuePattern().Value if c.GetPattern(auto.PatternId.ValuePattern) else ""
+            except Exception:  # an element that went away while we read it
+                continue
+            r = c.BoundingRectangle
+            if ("/watch?v=" in url and "/shorts/" not in url and "googleadservices" not in url and name
+                    and not name.lower().startswith(("mix", "sponsored")) and r.right - r.left > 200):
+                found.append(("pp=" not in url, name, (r.left, r.top, r.right, r.bottom)))
+        if found:
+            return min(found, key=lambda f: f[0])[1:]  # stable: the first pp= result, else the first
+        time.sleep(0.3)
+    return None
+
+
+def calc_clear_and_read(hwnd: int, clear: bool) -> str:
+    """Calculator through UI Automation: press its C button (clear) or read its display."""
+    root = auto.ControlFromHandle(hwnd)
+    if clear:
+        b = root.ButtonControl(AutomationId="clearButton", searchDepth=12)
+        if b.Exists(1):
+            b.GetInvokePattern().Invoke()
+        return ""
+    d = root.TextControl(AutomationId="CalculatorResults", searchDepth=12)
+    return (d.Name or "").replace("Display is", "").strip() if d.Exists(1) else ""
+
+
+def start_apps() -> list[tuple[str, str]]:
+    """Start menu apps (name, AppID) from a fixed PowerShell command; nothing from speech."""
+    out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                          "Get-StartApps | ConvertTo-Json -Compress"], capture_output=True, text=True,
+                         timeout=30, encoding="utf-8", errors="replace")
+    rows = json.loads(out.stdout or "[]")
+    return [(r["Name"], r["AppID"]) for r in (rows if isinstance(rows, list) else [rows])]
 
 
 # ---------- panel ----------
@@ -307,6 +361,101 @@ class Stopped(Exception):
     pass
 
 
+INTENT_CFG = types.GenerateContentConfig(
+    system_instruction=skydive.INTENT_SYSTEM, response_mime_type="application/json",
+    response_json_schema=skydive.Intent.model_json_schema(),
+    thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL), max_output_tokens=600)
+
+
+class IntentCall:
+    """One streamed planner call: audio clip + transcript + which window is open. Never the screen,
+    so text on a web page cannot change the plan. Each step goes to `q` as soon as its JSON object is
+    complete, while the rest still streams; None marks the end. Counted in planner.sent."""
+
+    def __init__(self, planner, transcript: str, audio: Optional[bytes], window: str, log: EventLog,
+                 early: int = 0):
+        self.planner, self.text, self.audio, self.window, self.log = planner, transcript, audio, window, log
+        self.q: asyncio.Queue = asyncio.Queue()
+        self.kind: Optional[str] = None
+        self.say = ""
+        self.error: Optional[str] = None
+        self.early = early
+        self.n = 0
+        self.t0 = now_ns()
+        self.first_ms: Optional[float] = None  # first complete step
+        self.done_ms: Optional[float] = None
+        self.task = asyncio.create_task(self._go())
+
+    def prompt(self) -> str:
+        return (f'TRANSCRIPT (speech recognition, may be wrong): "{self.text}"\n'
+                f"OPEN WINDOW: {self.window or 'none'}\n"
+                + ("" if self.audio else "No audio: use the transcript only.\n"))
+
+    async def _go(self) -> None:
+        try:
+            async with asyncio.timeout(INTENT_TIMEOUT_S):
+                for attempt in (1, 2):
+                    try:
+                        await self._stream()
+                        break
+                    except errors.APIError as e:
+                        if e.code == 400 and self.audio and self.n == 0:  # audio refused: transcript only
+                            self.log.emit("skydive_intent_no_audio", detail=str(e)[:200])
+                            self.audio = None
+                            continue
+                        if e.code == 503 and attempt == 1 and self.n == 0:
+                            self.planner.n503 += 1
+                            self.log.emit("skydive_intent_retry", code=503)
+                            continue
+                        self.error = f"HTTP_{e.code}"
+                        break
+        except TimeoutError:
+            self.error = "TIMEOUT"
+        except (httpx2.TransportError, OSError) as e:
+            self.error = f"NETWORK {e!r}"[:80]
+        finally:
+            self.done_ms = round((now_ns() - self.t0) / 1e6, 1)
+            self.q.put_nowait(None)
+
+    async def _stream(self) -> None:
+        parts: list[str] = []
+        self.planner.sent += 1
+        self.planner.sent_ns.append(now_ns())
+        contents = ([types.Part.from_bytes(data=self.audio, mime_type="audio/wav")] if self.audio else []) + [self.prompt()]
+        stream = await self.planner.client.aio.models.generate_content_stream(
+            model=self.planner.s.model, contents=contents, config=INTENT_CFG)
+        async for chunk in stream:
+            if chunk.text:
+                parts.append(chunk.text)
+                self._emit(skydive.complete_steps("".join(parts)))
+        raw = "".join(parts)
+        try:
+            it = skydive.Intent.model_validate_json(raw)
+            self.kind, self.say = it.kind, it.say
+            self._emit([st.model_dump() for st in it.steps])
+        except ValueError as e:
+            self.error = self.error or "SCHEMA_INVALID"
+            self.log.emit("skydive_intent_invalid", raw=raw[:300], detail=str(e)[:200])
+
+    def _emit(self, steps: list[dict]) -> None:
+        for d in steps[self.n:]:
+            if self.n >= skydive.MAX_ACTIONS:
+                return
+            try:
+                st = skydive.PlanStep.model_validate(d)
+            except ValueError:
+                self.error = "SCHEMA_INVALID"
+                return
+            self.n += 1
+            if self.first_ms is None:
+                self.first_ms = round((now_ns() - self.t0) / 1e6, 1)
+            self.q.put_nowait(st)
+
+    def cancel(self) -> None:
+        if not self.task.done():
+            self.task.cancel()
+
+
 class Skydive:
     def __init__(self, agent: Agent, panel: Panel, limit: int, log: EventLog):
         self.agent, self.panel, self.limit, self.log = agent, panel, limit, log
@@ -320,6 +469,9 @@ class Skydive:
         self.hedge = 0                          # --hedge ms (0 = off)
         self.prev: Optional[dict] = None        # last command: text, final_ns, r (continuation rule)
         self.utts: dict[int, dict] = {}         # per utterance: start_ns, words, final, early call
+        self.wins: dict[str, TargetWindow] = {}  # windows the agent opened: the only ones it may close
+        self.apps: Optional[list[tuple[str, str]]] = None
+        self._apps_task = asyncio.create_task(asyncio.to_thread(start_apps))
         self.watch = Watch(agent, self._stop_from_thread)
         self.watch.start()
 
@@ -360,39 +512,53 @@ class Skydive:
                 self.panel.set(heard=ev.text, state="ignored (not a command)", action="", time="", mode="")
             return
         early, sp = None, u["spec"]
-        if kind == "new" and sp and text.speculation_matches(sp["text"], said):
+        if kind == "new" and sp and text.speculation_matches(sp.text, said):
             early, u["spec"] = sp, None
         else:
             self._cancel_early(u)
+        audio = None if kind == "join" or ev.utt_id < 0 else \
+            self.agent.listener.clip_wav(u["start_ns"] - int(0.6e9), ev.t_ns)
         await self.handle(said, speech_end_ns or ev.t_ns, early=early, final_ns=ev.t_ns, joined=kind == "join",
-                          sent0=u["sent0"])
+                          sent0=u["sent0"], audio=audio)
 
     def _maybe_early(self, u: dict, partial: str) -> None:
         if u["final"]:
             return
         sp = u["spec"]
-        if sp and text.speculation_matches(sp["text"], partial):
+        if sp and text.speculation_matches(sp.text, partial):
             return
         self._cancel_early(u)
         if self.task and not self.task.done():
             return
-        have = (self.win is not None and winapi.is_window(self.win.hwnd)
-                and winapi.foreground_hwnd() == self.win.hwnd and not covered(self.win))
-        if not skydive.can_start_early(partial, u["n"], have) or self.agent.planner.sent + self._worst() > self.limit:
+        p = skydive.resolve_correction(partial)
+        if (u["n"] >= skydive.MAX_EARLY or not skydive.sounds_complete(partial) or skydive.instant(p)
+                or skydive.refused_goal(p) or self._local(p) or self.agent.planner.sent + 2 > self.limit):
             return
         u["n"] += 1
-        _, goal = skydive.split_local(partial)
-        u["spec"] = {"text": partial, "t_ns": now_ns(), "n": u["n"],
-                     "task": asyncio.create_task(self._shot_and_plan(goal, [], {"skydive": True, "early": u["n"]}))}
+        audio = self.agent.listener.clip_wav(u["start_ns"] - int(0.6e9), now_ns())
+        u["spec"] = IntentCall(self.agent.planner, partial, audio, self._window_kind(), self.log, early=u["n"])
         self.log.emit("skydive_early_start", text=partial, n=u["n"])
-        self.panel.set(heard=partial, state="early start", mode="model")
+        self.panel.set(heard=partial, state="early start (understanding)", mode="planner")
 
     def _cancel_early(self, u: dict) -> None:
         if u.get("spec"):
-            if not u["spec"]["task"].done():
-                u["spec"]["task"].cancel()
-            self.log.emit("skydive_early_cancelled", text=u["spec"]["text"])
+            u["spec"].cancel()
+            self.log.emit("skydive_early_cancelled", text=u["spec"].text)
             u["spec"] = None
+
+    def _window_kind(self) -> str:
+        """What the planner is told about the screen: only the kind of window, never its content."""
+        if self.win is None or not winapi.is_window(self.win.hwnd):
+            return ""
+        if self.app == "browser":
+            t = window_title(self.win.hwnd)
+            return "the agent's browser showing " + ("YouTube" if "YouTube" in t else "Google" if "Google" in t else "a web page")
+        return f"the agent's {self.app}"
+
+    def _local(self, s: str) -> Optional[tuple]:
+        if self.win is None or not winapi.is_window(self.win.hwnd):
+            return None
+        return skydive.local_control(s, youtube=self.app == "browser" and "YouTube" in window_title(self.win.hwnd))
 
     def _undecided(self) -> bool:
         """New speech started after the running command's final and has no words yet, or starts
@@ -404,8 +570,8 @@ class Skydive:
     def _worst(self) -> int:
         return (2 if self.hedge else 1) * (1 + self.agent.s.retries_on_503)
 
-    async def handle(self, said: str, t0: int, early: Optional[dict] = None, final_ns: Optional[int] = None,
-                     joined: bool = False, sent0: Optional[int] = None) -> None:
+    async def handle(self, said: str, t0: int, early: Optional[IntentCall] = None, final_ns: Optional[int] = None,
+                     joined: bool = False, sent0: Optional[int] = None, audio: Optional[bytes] = None) -> None:
         """A command: it replaces whatever is running, at once."""
         if self.task and not self.task.done():
             self._stop(f"replaced by: {said!r}")
@@ -424,12 +590,13 @@ class Skydive:
         r = {"said": said, "t0_ns": t0, "final_ns": final_ns, "joined": joined, "steps": [],
              "requests_before": self.agent.planner.sent if sent0 is None else sent0}  # early calls count too
         self.prev = {"text": said, "final_ns": final_ns or now_ns(), "r": r}
-        self.task = asyncio.create_task(self._run(said, t0, confirmed, r, early))
+        self.task = asyncio.create_task(self._run(said, t0, confirmed, r, early, audio))
 
-    async def _run(self, said: str, t0: int, confirmed: bool, r: dict, early: Optional[dict] = None) -> None:
+    async def _run(self, said: str, t0: int, confirmed: bool, r: dict, early: Optional[IntentCall] = None,
+                   audio: Optional[bytes] = None) -> None:
         self.watch.arm()
         try:
-            r.update(await self._task(said, t0, confirmed, r, early))
+            r.update(await self._task(said, t0, confirmed, r, early, audio))
         except asyncio.CancelledError:
             r.update(status="STOPPED", reason=self.stop_reason or "cancelled")
         except Stopped as e:
@@ -441,49 +608,206 @@ class Skydive:
         r["total_ms"] = round((now_ns() - t0) / 1e6)  # from the end of speech (or the typed command)
         r["from_final_ms"] = round((now_ns() - r["final_ns"]) / 1e6) if r.get("final_ns") else None
         r["requests"] = self.agent.planner.sent - r["requests_before"]
-        state = {"DONE": "done", "STOPPED": "stopped"}.get(r["status"], "failed")
-        self.panel.set(state=f"{state}: {r.get('reason', '')}"[:70] if r["status"] != "DONE" else "done",
+        state = {"DONE": "done", "STOPPED": "stopped", "NOT_A_COMMAND": "not a command"}.get(r["status"], "could not do it")
+        self.panel.set(state=f"{state}: {r.get('reason', '')}"[:90] if r.get("reason") else state,
                        time=f"{r['total_ms'] / 1000:.2f} s", requests=self._req())
         self.log.emit("skydive_result", **r)
         self.results.append(r)
         print(f"[{r['status']}] {said!r}: {r.get('reason', '')} | {r['total_ms']} ms | "
               f"{r['requests']} requests | steps: {[s['what'] for s in r['steps']]}", flush=True)
 
-    async def _task(self, said: str, t0: int, confirmed: bool, r: dict, early: Optional[dict] = None) -> dict:
+    async def _task(self, said: str, t0: int, confirmed: bool, r: dict, early: Optional[IntentCall] = None,
+                    audio: Optional[bytes] = None) -> dict:
         why = skydive.refused_goal(said)
         if why:
             raise Stopped(why)
         held = await hold_for_words(self._undecided, max_s=2.5)  # is the user still correcting?
         if held is not None:
             r["held_ms"] = held
-        steps, goal = skydive.split_local(skydive.resolve_correction(said))
-        for st in steps:
-            self.panel.set(state="opening", action=st.label, mode="local")
-            t = now_ns()
-            await self.open(st)
-            r["executed"] = True
-            r["steps"].append({"what": st.label, "mode": "local", "ms": round((now_ns() - t) / 1e6)})
-            self.panel.set(time=f"{(now_ns() - t0) / 1e9:.2f} s", action=f"{st.label} (done)")
-        if not goal:
+        s = skydive.resolve_correction(said)
+        inst = None if early else skydive.instant(s)
+        if inst:  # instant local commands: no model
+            kind, arg = inst
+            if kind == "open":
+                for st in arg:
+                    await self.step(skydive.PlanStep(op="open_site", site=st.url) if st.app == "browser" and st.url != "about:blank"
+                                    else skydive.PlanStep(op="open_app", app=st.app), s, r, confirmed, t0, label=st.label)
+            else:
+                await self.step(skydive.PlanStep(op="close_window", app=arg), s, r, confirmed, t0)
             return {"status": "DONE", "reason": ""}
-        if self.win is None or not winapi.is_window(self.win.hwnd):
-            raise Stopped("open an app first: YouTube, Google, the browser, Calculator or Notepad")
-        lc = skydive.local_control(goal, youtube="YouTube" in window_title(self.win.hwnd))
+        lc = None if early else self._local(s)
         if lc:
-            await self.local_step(lc, goal, r)
+            await self.local_step(lc, s, r)
             return {"status": "DONE", "reason": ""}
-        multi = skydive.is_multi_step(goal)
-        budget = skydive.MAX_ACTIONS - len(steps) if multi else 1
-        history: list[str] = []
-        for i in range(budget):
-            done = await self.model_step(goal, history, confirmed, r, multi, early if i == 0 else None)
-            if done:
-                return {"status": "DONE", "reason": ""}
-        if not multi:
-            return {"status": "DONE", "reason": ""}
-        raise Stopped(f"stopped after {skydive.MAX_ACTIONS} actions without finishing")
+        if re.match(r"(?:please\s+)?(?:open|go to|show|check|launch|start)\b", skydive._norm(s)) and skydive.needs_login(s):
+            raise Stopped(skydive.LOGIN_MSG)  # no request needed
+        call = early
+        if call is None:
+            if self.agent.planner.sent + 2 > self.limit:
+                raise Stopped(f"request limit reached ({self._req()})")
+            call = IntentCall(self.agent.planner, said, audio, self._window_kind(), self.log)
+        r["audio_sent"] = bool(call.audio)
+        self.panel.set(state="understanding", mode="planner (early start)" if call.early else "planner", requests=self._req())
+        try:
+            while True:
+                st = await call.q.get()
+                if st is None:
+                    break
+                if r.get("first_step_ms") is None:
+                    r["first_step_ms"] = round((now_ns() - t0) / 1e6)
+                ok, why = skydive.vet(st, said)
+                if not ok:
+                    r["steps"].append({"what": f"refused {st.op}", "step": st.model_dump(exclude_none=True)})
+                    raise Stopped(why)
+                await self.step(st, said, r, confirmed, t0)
+        finally:
+            call.cancel()
+            r.update(plan_kind=call.kind, plan_say=call.say, plan_error=call.error, plan_ms=call.done_ms,
+                     plan_first_step_ms=call.first_ms, plan_early=call.early)
+        if call.error and not r["steps"]:
+            raise Stopped(f"I couldn't understand that in time ({call.error}); please say it again")
+        if call.error:
+            raise Stopped(f"the plan broke off after {len(r['steps'])} steps ({call.error})")
+        if call.kind == "needs_login":
+            raise Stopped(skydive.LOGIN_MSG)
+        if call.kind == "not_a_command" or not r["steps"]:
+            self.panel.set(action=call.say or "")
+            return {"status": "NOT_A_COMMAND", "reason": call.say or "I didn't take that as a command"}
+        self.panel.set(action=call.say)
+        return {"status": "DONE", "reason": call.say}
+
+    async def step(self, st: skydive.PlanStep, said: str, r: dict, confirmed: bool, t0: int, label: str = "") -> None:
+        """Run one planned step. Only the click step uses the screen model, and only to choose where."""
+        op, t = st.op, now_ns()
+        label = label or {"open_app": f"open {st.app}", "open_site": f"open {st.site}",
+                          "search": f"search {st.site or 'Google'} for {st.query}",
+                          "play_youtube": f"play '{st.query or 'popular music'}' on YouTube",
+                          "calculate": f"calculate {st.expression}", "write": f"write '{st.text}'",
+                          "click": f"click '{st.target}'", "scroll": f"scroll {st.direction}", "key": f"press {st.key}",
+                          "close_window": f"close {st.app}"}[op]
+        self.panel.set(state="working", action=label, mode="model (where to click)" if op == "click" else "local")
+        n = len(r["steps"])
+        rec = {"what": label, "op": op, "mode": "model" if op == "click" else "local"}
+        if op == "open_app":
+            await self.open_app(st.app, rec)
+        elif op == "open_site":
+            url = st.site if (st.site or "").startswith("https://") else skydive.site_url(st.site)
+            await self.open(skydive.LocalStep("browser", url, label))
+        elif op == "search":
+            await self.open(skydive.LocalStep("browser", skydive.search_url(st.site, st.query), label))
+        elif op == "play_youtube":
+            await self.play_youtube(st.query or "popular music", rec)
+        elif op == "calculate":
+            await self.calculate(st.expression, rec)
+        elif op == "write":
+            await self.write(st.text, rec)
+        elif op == "click":
+            if self.win is None or not winapi.is_window(self.win.hwnd):
+                raise Stopped("nothing of mine is open to click in")
+            await self.model_step(f"click {st.target}", [], confirmed, r, multi=False)
+        elif op in ("scroll", "key"):
+            await self.local_step(("scroll", 5 if st.direction == "down" else -5) if op == "scroll" else ("key", st.key.lower()), said, r)
+        elif op == "close_window":
+            await self.close(st.app, rec)
+        r["executed"] = True
+        rec["ms"] = round((now_ns() - t) / 1e6)
+        rec["at_ms"] = round((now_ns() - t0) / 1e6)  # from the end of speech
+        r["steps"].insert(n, rec)
+        self.panel.set(time=f"{(now_ns() - t0) / 1e9:.2f} s", action=f"{label} (done)"
+                       + (f": shows {rec['result']}" if rec.get("result") else ""))
+
+    async def _ensure(self, app: str) -> None:
+        """Bring the agent's own window of this app to the front, or open a new one."""
+        w = self.wins.get(app)
+        if w and winapi.is_window(w.hwnd):
+            if not bring_to_front(w.hwnd):
+                self.log.emit("skydive_front_failed", app=app)
+            self.win, self.app = w, LABEL[app]
+            await asyncio.sleep(0.2)
+            return
+        await self.open(skydive.LocalStep(app, "about:blank" if app == "browser" else None, f"open {LABEL[app]}"))
+
+    async def open_app(self, name: str, rec: dict) -> None:
+        own = skydive.OWN_APPS.get(skydive._key(name).removeprefix("the ").strip())
+        if own:
+            if own == "browser":
+                await self.open(skydive.LocalStep("browser", "about:blank", "open the browser"))
+            else:
+                await self._ensure(own)
+            return
+        if self.apps is None:
+            try:
+                self.apps = await asyncio.wait_for(self._apps_task, 30)
+            except (OSError, ValueError, subprocess.SubprocessError, TimeoutError) as e:
+                raise Stopped(f"couldn't read the Start menu ({e!r})"[:90])
+        hit = skydive.match_start_app(name, self.apps)
+        if not hit:
+            raise Stopped(f"I found no app called '{name}' that I may open (no terminals, Settings, registry tools, uninstallers)")
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{hit[1]}"], close_fds=True)  # an exact Start menu AppID
+        rec.update(what=f"open {hit[0]} (opened only: I don't read or click in it)", app_id=hit[1])
+
+    async def close(self, app_name: str, rec: dict) -> None:
+        app = skydive.OWN_APPS.get(skydive._key(app_name).removeprefix("the ").strip(), "")
+        w = self.wins.get(app)
+        if not w or not winapi.is_window(w.hwnd):
+            raise Stopped(f"I only close windows I opened, and no {LABEL.get(app, app_name)} of mine is open")
+        user32.PostMessageW(w.hwnd, 0x0010, 0, 0)  # WM_CLOSE: the app decides; we never save or discard
+        for _ in range(30):
+            await asyncio.sleep(0.1)
+            if not winapi.is_window(w.hwnd):
+                break
+        if winapi.is_window(w.hwnd):
+            raise Stopped(f"{LABEL[app]} is asking something (maybe to save). I never save or discard: please choose")
+        del self.wins[app]
+        if self.win and self.win.hwnd == w.hwnd:
+            self.win, self.app = None, ""
+
+    async def play_youtube(self, query: str, rec: dict) -> None:
+        await self.open(skydive.LocalStep("browser", skydive.search_url("youtube", query), f"search YouTube for {query}"))
+        hit = await self.agent.executor.call(first_video, self.win.hwnd, 8.0)
+        if not hit:
+            raise Stopped("I found no normal video in the YouTube results")
+        name, (l, t, rr, b) = hit
+        px = ((l + rr) // 2, (t + b) // 2)
+        await self.ready_window()
+        if root_at(*px) != self.win.hwnd:
+            raise Stopped("the first video is not on screen in the browser window")
+        er = await asyncio.shield(self.agent.executor.call(
+            self._input, ModelAction(action="click", x=0, y=0, target=name[:60], conf=1.0), px))
+        if er:
+            raise Stopped(er)
+        rec.update(video=name[:80])
+        for _ in range(50):  # the title changes when the video page opens
+            await asyncio.sleep(0.1)
+            if "results" not in window_title(self.win.hwnd).lower() and window_title(self.win.hwnd).lower().startswith(name[:12].lower()):
+                break
+
+    async def calculate(self, expression: str, rec: dict) -> None:
+        await self._ensure("calculator")
+        await self.ready_window()
+        await self.agent.executor.call(calc_clear_and_read, self.win.hwnd, True)
+        keys = expression.replace(" ", "") + "="
+        er = await asyncio.shield(self.agent.executor.call(
+            self._input, ModelAction(action="type", text=keys, target="Calculator", conf=1.0), None))
+        if er:
+            raise Stopped(er)
+        await asyncio.sleep(0.3)
+        rec["result"] = await self.agent.executor.call(calc_clear_and_read, self.win.hwnd, False)
+
+    async def write(self, words: str, rec: dict) -> None:
+        if not (self.wins.get("notepad") and winapi.is_window(self.wins["notepad"].hwnd)):
+            await self.open(skydive.LocalStep("notepad", None, "open Notepad"))
+        else:
+            await self._ensure("notepad")
+        await self.ready_window()
+        er = await asyncio.shield(self.agent.executor.call(
+            self._input, ModelAction(action="type", text=words, target="Notepad", conf=1.0), None))
+        if er:
+            raise Stopped(er)
 
     async def open(self, st: skydive.LocalStep) -> None:
+        if st.app != "browser" and self.wins.get(st.app) and winapi.is_window(self.wins[st.app].hwnd):
+            return await self._ensure(st.app)  # our own window of it is already open
         if st.app == "browser":
             exe = next((p for p in EDGE_PATHS if p.exists()), None)
             if exe is None:
@@ -493,6 +817,8 @@ class Skydive:
                     "--disable-sync", "--hide-crash-restore-bubble", st.url]
         elif st.app == "calculator":
             args = ["calc.exe"]
+        elif st.app == "paint":
+            args = ["mspaint.exe"]
         else:
             if any(p.info["name"] and p.info["name"].lower() == "notepad.exe" for p in psutil.process_iter(["name"])):
                 raise Stopped("Notepad is already open: I won't look at or change your notes")
@@ -518,6 +844,7 @@ class Skydive:
         if is_elevated(pid):
             raise Stopped(f"{LABEL[st.app]} runs elevated: refused")
         self.win, self.app = TargetWindow(hwnd, pid), LABEL[st.app]
+        self.wins[st.app] = self.win
         if not bring_to_front(hwnd):
             self.log.emit("skydive_front_failed", app=st.app)
         # Wait until the window has finished opening: same size for 0.5 s and its centre belongs to it
@@ -547,11 +874,12 @@ class Skydive:
             a = ModelAction(action="scroll", x=500, y=500, scroll=arg, target="page", conf=1.0)
             px, desc = ((l + rr) // 2, (t_ + b) // 2), f"scroll {'down' if arg > 0 else 'up'}"
         else:
-            focused = await self.agent.executor.call(lambda: getattr(auto.GetFocusedControl(), "ControlTypeName", ""))
-            if focused == "EditControl":
-                raise Stopped("the cursor is in a text box: say it again after clicking the video")
+            if arg in ("k", "m", "f"):
+                focused = await self.agent.executor.call(lambda: getattr(auto.GetFocusedControl(), "ControlTypeName", ""))
+                if focused == "EditControl":
+                    raise Stopped("the cursor is in a text box: say it again after clicking the video")
             a = ModelAction(action="key", keys=[arg], target="player", conf=1.0)
-            px, desc = None, {"k": "play/pause (k)", "m": "mute (m)", "f": "full screen (f)"}[arg]
+            px, desc = None, {"k": "play/pause (k)", "m": "mute (m)", "f": "full screen (f)"}.get(arg, f"press {arg}")
         v = skydive.check_step(a, goal)
         if not v.ok:
             raise Stopped(f"refused: {v.reason}")
@@ -723,17 +1051,17 @@ async def plan_call(planner, jpeg: bytes, instruction: str, tr: dict, hedge_ms: 
 # ---------- session ----------
 
 def synth(sentence: str, pause_ms: int = 350) -> tuple[Path, float]:
-    """Synthetic speech (Moonshine TTS, practice voice, never a benchmark voice) for --speak, with
+    """Synthetic speech (Moonshine TTS, Indian English voice, never a benchmark voice) for --speak, with
     the benchmark's pause before 'no' / 'sorry' / 'actually'. Returns (wav, speech end in s)."""
     import make_bench_audio as mba  # bench/ is on sys.path (try_live.py)
     from mark_speech_end import write_wav
-    out = ROOT / ".skydive" / "speech" / f"{mba.slug(sentence)}_{pause_ms}.wav"
+    voice, lang = SPEECH_VOICE
+    out = ROOT / ".skydive" / "speech" / f"{mba.slug(sentence)}_{pause_ms}_{voice}.wav"
     meta = out.with_suffix(".json")
     if out.exists() and meta.exists():
         return out, json.loads(meta.read_text(encoding="utf-8"))["end_s"]
     import numpy as np
     from moonshine_voice.tts import TextToSpeech
-    voice, lang = mba.VOICES["practice"]
     tts = TextToSpeech().language(lang).voice(voice)
     tts.load()
     segs, sr = [], None

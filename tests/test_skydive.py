@@ -1,4 +1,6 @@
 """Skydive mode pure rules: local allowlist commands and the real-app action policy."""
+import asyncio
+
 from cua.protocol import ModelAction
 from cua.skydive import check_step, is_multi_step, refused_goal, split_local
 
@@ -286,3 +288,78 @@ def test_r3_7_streamed_plan_steps_are_complete_one_by_one():
     assert complete_steps(full[:cut]) == [{"op": "open_app", "app": "Notepad"}]
     assert complete_steps(full)[1] == {"op": "write", "text": 'hello "}" world'}
     assert complete_steps('{"kind":"plan","say":"x","st') == []
+
+
+def _fake_planner(tmp_path, chunks, fail_first=None):
+    from types import SimpleNamespace
+    from cua.config import Settings
+    from cua.events import EventLog
+    from cua.llm import Planner
+    p = Planner(Settings(), "not-a-real-key", EventLog(tmp_path / "l.jsonl", "t"))
+    seen = {"calls": [], "first_step_seen_before_chunk": None}
+
+    async def stream(**kw):
+        seen["calls"].append(kw)
+        if fail_first and len(seen["calls"]) == 1:
+            raise fail_first
+
+        async def gen():
+            for i, c in enumerate(chunks):
+                seen["chunk"] = i
+                await asyncio.sleep(0.01)
+                yield SimpleNamespace(text=c)
+        return gen()
+    p.client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content_stream=stream)))
+    return p, seen
+
+
+PLAN = ['{"kind":"plan","say":"Opening Notepad and writing hello world","steps":[{"op":"open_app","app":"Notepad"}',
+        ',{"op":"write","te', 'xt":"hello world"}]}']
+
+
+def test_r3_8_the_first_planned_step_is_ready_while_the_rest_still_streams(tmp_path):
+    from cua.events import EventLog
+    from cua.skydive_run import IntentCall
+
+    async def go():
+        p, seen = _fake_planner(tmp_path, PLAN)
+        call = IntentCall(p, "open north bed and write hello world", b"RIFFwav", "", EventLog(tmp_path / "e.jsonl", "t"))
+        first = await call.q.get()
+        at = seen["chunk"]
+        rest = [await call.q.get(), await call.q.get()]
+        return p, seen, call, first, at, rest
+    p, seen, call, first, at, rest = asyncio.run(go())
+    assert first.op == "open_app" and at < len(PLAN) - 1          # before the stream ended
+    assert rest[0].op == "write" and rest[0].text == "hello world" and rest[1] is None
+    assert call.kind == "plan" and call.say.startswith("Opening") and call.error is None and p.sent == 1
+    contents = seen["calls"][0]["contents"]
+    assert contents[0].inline_data.mime_type == "audio/wav" and "north bed" in contents[1]
+    assert "screenshot" not in str(contents) and "image" not in str(contents)  # the planner never sees the screen
+
+
+def test_r3_9_audio_refused_falls_back_to_the_transcript_only(tmp_path):
+    from google.genai import errors
+    from cua.events import EventLog
+    from cua.skydive_run import IntentCall
+    bad = errors.APIError(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": "audio not supported"}})
+
+    async def go():
+        p, seen = _fake_planner(tmp_path, ['{"kind":"not_a_command","say":"That sounds like video audio","steps":[]}'], bad)
+        call = IntentCall(p, "please subscribe", b"RIFFwav", "", EventLog(tmp_path / "e.jsonl", "t"))
+        assert await call.q.get() is None
+        return p, seen, call
+    p, seen, call = asyncio.run(go())
+    assert call.kind == "not_a_command" and call.audio is None and p.sent == 2
+    assert len(seen["calls"][1]["contents"]) == 1 and "transcript only" in seen["calls"][1]["contents"][0]
+
+
+def test_r3_10_an_unknown_op_from_the_planner_is_never_run(tmp_path):
+    from cua.events import EventLog
+    from cua.skydive_run import IntentCall
+
+    async def go():
+        p, _ = _fake_planner(tmp_path, ['{"kind":"plan","say":"x","steps":[{"op":"run_shell","app":"cmd /c del"}]}'])
+        call = IntentCall(p, "open cmd", None, "", EventLog(tmp_path / "e.jsonl", "t"))
+        return await call.q.get(), call
+    st, call = asyncio.run(go())
+    assert st is None and call.error == "SCHEMA_INVALID"
