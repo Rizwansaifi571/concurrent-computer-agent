@@ -6,10 +6,14 @@ part of a fixed https URL, URL-encoded.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
-from typing import Optional
+from difflib import SequenceMatcher, get_close_matches
+from typing import Literal, Optional
 from urllib.parse import quote_plus
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import text
 from .protocol import ModelAction
@@ -173,7 +177,7 @@ def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bo
     new_text = split_correction_start(new_text)
     if prev_text and text.is_continuation(new_text) and new_start_ns - prev_final_ns <= text.CONT_WINDOW_S * 1e9:
         return ("ignore", None) if prev_executed else ("join", text.join_continuation(prev_text, new_text))
-    return ("new", new_text) if is_command(new_text) else ("ignore", None)
+    return ("new", new_text) if worth_asking(new_text) else ("ignore", None)
 
 
 _DROP = {"please", "now", "the", "it", "video", "a", "bit", "little", "again", "this"}
@@ -213,3 +217,247 @@ def can_start_early(partial: str, n_started: int, have_window: bool) -> bool:
 def is_stale(area_diff: float, max_diff: float, name_then: str, name_now: str) -> bool:
     """Right before a click: the target area changed, or a different control is under the point."""
     return area_diff > max_diff or bool(name_then and name_now != name_then)
+
+
+# ---------- round 3: natural speech -> a plan of fixed steps (the planner never sees the screen) ----------
+
+OPS = ("open_app", "open_site", "search", "play_youtube", "calculate", "write", "click", "scroll", "key",
+       "close_window")
+
+
+class PlanStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    op: Literal[OPS]
+    app: Optional[str] = Field(default=None, max_length=60)
+    site: Optional[str] = Field(default=None, max_length=60)
+    query: Optional[str] = Field(default=None, max_length=120)
+    expression: Optional[str] = Field(default=None, max_length=60)
+    text: Optional[str] = Field(default=None, max_length=200)
+    target: Optional[str] = Field(default=None, max_length=80)
+    direction: Optional[Literal["up", "down"]] = None
+    key: Optional[str] = Field(default=None, max_length=20)
+
+
+class Intent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["plan", "not_a_command", "needs_login"]
+    say: str = Field(max_length=160, description="one short plain sentence for the user")
+    steps: list[PlanStep] = Field(default_factory=list, max_length=MAX_ACTIONS)
+
+
+INTENT_SYSTEM = (
+    "You turn one spoken command into a short plan for a Windows computer agent. The user speaks English "
+    "with an Indian accent. You get the audio (when available) and a speech-recognition TRANSCRIPT that may "
+    "be wrong: 'north bed' or 'note bad' means Notepad, 'you tube' means YouTube. Trust the audio when they "
+    "disagree. You never see the screen. Return JSON with: kind = 'plan'; or 'not_a_command' for chatter, "
+    "song lyrics, a video's own audio (e.g. 'subscribe to our channel'), anything not addressed to the "
+    "computer, or a command that is clearly unfinished; or 'needs_login' for email (Gmail, Outlook), "
+    "banking, payments, social media or anything that needs the user's login. say = one short plain "
+    "sentence telling the user what you understood, or why you will not act. steps = 1 to 6 steps in order "
+    "(empty unless kind is 'plan'). Step ops and their fields: open_app(app: a Start menu app name such as "
+    "'Calculator', 'Notepad', 'Paint'); open_site(site: a site name such as 'YouTube' or 'Wikipedia'); "
+    "search(site, query); play_youtube(query: what to play; if no song, artist or genre is named, "
+    "'popular music'); calculate(expression: only digits, + - * / ( ) and ., e.g. '5*6'); write(text: the "
+    "exact words the user asked to write); click(target: the visible label to click in the open window); "
+    "scroll(direction: 'up' or 'down'); key(key: e.g. 'enter', 'space', 'k'); close_window(app: "
+    "'Calculator', 'Notepad', 'Paint' or 'browser'). play_youtube opens YouTube, searches and starts the "
+    "first video by itself: never put open_site or search before it. calculate opens Calculator and write "
+    "opens a new Notepad file by themselves. Never invent words to write or search for: keep the user's "
+    "words, fixing only words that were clearly misheard. Hindi words in song names are normal (e.g. "
+    "'kya baat hai')."
+)
+
+OPEN_SITES = {  # about 20 well-known sites that need no login
+    "youtube": "https://www.youtube.com/", "google": "https://www.google.com/",
+    "wikipedia": "https://en.wikipedia.org/", "github": "https://github.com/",
+    "stack overflow": "https://stackoverflow.com/", "stackoverflow": "https://stackoverflow.com/",
+    "reddit": "https://www.reddit.com/", "amazon": "https://www.amazon.in/", "flipkart": "https://www.flipkart.com/",
+    "bing": "https://www.bing.com/", "duckduckgo": "https://duckduckgo.com/",
+    "google maps": "https://www.google.com/maps", "maps": "https://www.google.com/maps",
+    "google translate": "https://translate.google.com/", "translate": "https://translate.google.com/",
+    "google news": "https://news.google.com/", "news": "https://news.google.com/",
+    "bbc": "https://www.bbc.com/news", "bbc news": "https://www.bbc.com/news", "cnn": "https://edition.cnn.com/",
+    "imdb": "https://www.imdb.com/", "weather": "https://weather.com/", "cricbuzz": "https://www.cricbuzz.com/",
+    "w3schools": "https://www.w3schools.com/", "python": "https://www.python.org/",
+}
+SITE_SEARCH = {
+    "youtube": SEARCH["youtube"], "google": SEARCH["google"],
+    "wikipedia": "https://en.wikipedia.org/w/index.php?search={q}", "amazon": "https://www.amazon.in/s?k={q}",
+    "flipkart": "https://www.flipkart.com/search?q={q}", "github": "https://github.com/search?q={q}",
+    "reddit": "https://www.reddit.com/search/?q={q}", "bing": "https://www.bing.com/search?q={q}",
+    "duckduckgo": "https://duckduckgo.com/?q={q}", "maps": "https://www.google.com/maps/search/{q}",
+    "google maps": "https://www.google.com/maps/search/{q}", "imdb": "https://www.imdb.com/find/?q={q}",
+}
+LOGIN = ("gmail", "mail", "email", "e-mail", "inbox", "outlook", "hotmail", "bank", "banking", "netbanking",
+         "paytm", "phonepe", "gpay", "google pay", "paypal", "upi", "whatsapp", "facebook", "instagram",
+         "twitter", "linkedin", "netflix", "prime video", "hotstar", "spotify", "google drive", "drive",
+         "onedrive", "icloud", "my account", "chatgpt", "telegram", "snapchat")
+LOGIN_MSG = "this needs your login, so I don't open it"
+APP_DENY = re.compile(r"terminal|powershell|command prompt|\bcmd\b|\bwsl\b|ubuntu|debian|bash|settings|"
+                      r"control panel|registry|regedit|uninstall|windows tools|task manager|group policy|"
+                      r"services|event viewer|disk management|computer management|recovery|msconfig|"
+                      r"system configuration|windows security|defender|credential|bitlocker", re.I)
+OWN_APPS = {"calculator": "calculator", "calc": "calculator", "notepad": "notepad", "paint": "paint",
+            "mspaint": "paint", "ms paint": "paint", "browser": "browser", "edge": "browser",
+            "microsoft edge": "browser", "the browser": "browser", "web browser": "browser",
+            "youtube": "browser", "google": "browser"}
+INTENT_WORDS = VERBS | {"calculate", "compute", "write", "close", "launch", "start", "quit", "exit",
+                        "multiply", "add", "subtract", "divide", "put", "note", "jot", "listen", "need", "want"}
+INTENT_NAMES = {"youtube", "google", "calculator", "notepad", "paint", "browser", "edge", "gmail",
+                "wikipedia", "website"}
+DANGLING = {"the", "a", "an", "to", "for", "and", "or", "of", "on", "in", "with", "some", "first", "second",
+            "play", "open", "search", "write", "type", "calculate", "by", "multiplied", "divided", "plus",
+            "minus", "times", "into", "my", "me", "please", "then", "is", "at", "from", "about", "close"}
+
+
+def _key(s: str) -> str:
+    return re.sub(r"[^a-z0-9 ]", "", (s or "").lower().replace(".com", "")).strip()
+
+
+def needs_login(name: str) -> bool:
+    return bool(_has(name or "", LOGIN))
+
+
+def site_url(site: str) -> str:
+    """A fixed URL for a well-known site; anything else becomes a Google search for its name."""
+    k = _key(site).removeprefix("the ").strip()
+    return OPEN_SITES.get(k) or SEARCH["google"].format(q=quote_plus(site.strip()))
+
+
+def search_url(site: Optional[str], query: str) -> str:
+    k = _key(site or "google").removeprefix("the ").strip() or "google"
+    if k in SITE_SEARCH:
+        return SITE_SEARCH[k].format(q=quote_plus(query.strip()))
+    return SEARCH["google"].format(q=quote_plus(f"{site} {query}".strip()))
+
+
+def match_start_app(name: str, apps: list[tuple[str, str]]) -> Optional[tuple[str, str]]:
+    """The Start menu entry (name, AppID) for a spoken app name, never a denied one."""
+    ok = [(n, i) for n, i in apps if not APP_DENY.search(n) and not APP_DENY.search(i)]
+    by = {_key(n): (n, i) for n, i in ok}
+    k = _key(name)
+    if not k or APP_DENY.search(name):
+        return None
+    if k in by:
+        return by[k]
+    starts = [v for kk, v in by.items() if kk.startswith(k + " ") or kk.startswith(k)]
+    if starts:
+        return min(starts, key=lambda v: len(v[0]))
+    close = get_close_matches(k, list(by), n=1, cutoff=0.75)
+    return by[close[0]] if close else None
+
+
+_CALC = re.compile(r"^[0-9+\-*/(). ]{1,40}$")
+
+
+def calc_ok(expression: str) -> bool:
+    e = (expression or "").strip()
+    return bool(_CALC.match(e)) and any(c.isdigit() for c in e)
+
+
+def write_ok(text_to_type: str, transcript: str) -> bool:
+    """Typed text must come from what the user said: every word close to a spoken word."""
+    said = text.words(transcript)
+    w = text.words(text_to_type)
+    if not w or not said or len(w) > 40:
+        return False
+    return all(any(SequenceMatcher(None, x, y).ratio() >= 0.6 for y in said) for x in w)
+
+
+def worth_asking(s: str) -> bool:
+    """Send the planner only what could be a command: no request at all for chatter or video audio."""
+    w = text.words(s)
+    if not w or len(w) > 16:
+        return False
+    if is_command(s):
+        return True
+    i = 0
+    while i < len(w) and w[i] in LEAD | {"i", "to", "would", "like", "lets", "let", "me"}:
+        i += 1
+    return i < len(w) and (w[i] in INTENT_WORDS or bool(INTENT_NAMES & set(w[:4])))
+
+
+def sounds_complete(partial: str) -> bool:
+    """May an early planner call start on this partial? Not when it ends mid-phrase ('play the first')."""
+    w = text.words(partial)
+    return len(w) >= 2 and w[-1] not in DANGLING and worth_asking(partial) and not text.has_correction(partial)
+
+
+def vet(step: PlanStep, transcript: str) -> tuple[bool, str]:
+    """Is this planned step allowed? (ok, plain-words reason when not)."""
+    op = step.op
+    if op == "open_app":
+        if not (step.app or "").strip() or APP_DENY.search(step.app):
+            return False, f"I don't open {step.app or 'that'} (terminals, Settings, registry tools, uninstallers)"
+        if needs_login(step.app):
+            return False, LOGIN_MSG
+    elif op in ("open_site", "search"):
+        name = step.site or ("google" if op == "search" else "")
+        if not name.strip():
+            return False, "no site named"
+        if needs_login(name) or (op == "search" and needs_login(step.query or "") and not step.site):
+            return False, LOGIN_MSG
+        if op == "search" and not (step.query or "").strip():
+            return False, "nothing to search for"
+    elif op == "calculate" and not calc_ok(step.expression or ""):
+        return False, f"I can only type digits and + - * / into Calculator, not {step.expression!r}"
+    elif op == "write" and not write_ok(step.text or "", transcript):
+        return False, "I only type words you said"
+    elif op == "click":
+        if not (step.target or "").strip():
+            return False, "no target to click"
+        hit = _has(step.target, REFUSED)
+        if hit:
+            return False, f"I don't click '{hit}'"
+    elif op == "scroll" and step.direction not in ("up", "down"):
+        return False, "scroll up or down?"
+    elif op == "key" and ((step.key or "").lower(),) not in KEYS:
+        return False, f"the key {step.key!r} is not allowed"
+    elif op == "close_window" and not (step.app or "").strip():
+        return False, "close which window?"
+    if op in ("search", "play_youtube") and _has(step.query or "", REFUSED):
+        return False, "that search has words I don't act on"
+    return True, ""
+
+
+def complete_steps(buf: str) -> list[dict]:
+    """Every complete step object in a partly streamed plan JSON (so step 1 can run early)."""
+    m = re.search(r'"steps"\s*:\s*\[', buf)
+    out: list[dict] = []
+    if not m:
+        return out
+    i, depth, start, in_str, esc = m.end(), 0, None, False, False
+    while i < len(buf):
+        c = buf[i]
+        if in_str:
+            esc, in_str = (False, True) if esc else (c == "\\", c != '"')
+        elif c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+            start = i if depth == 1 else start
+        elif c == "}":
+            depth -= 1
+            if depth == 0 and start is not None:
+                try:
+                    out.append(json.loads(buf[start:i + 1]))
+                except ValueError:
+                    pass
+                start = None
+        elif c == "]" and depth == 0:
+            break
+        i += 1
+    return out
+
+
+def instant(s: str) -> Optional[tuple[str, object]]:
+    """Commands answered locally with no model: open/search allowlist (nothing left over) or
+    'close the calculator'. Returns ('open', steps) | ('close', app) | None."""
+    steps, goal = split_local(s)
+    if steps and not goal:
+        return "open", steps
+    m = re.fullmatch(r"(?:please\s+)?close\s+(?:the\s+|my\s+)?(calculator|calc|notepad|paint|browser|edge|youtube|google)"
+                     r"(?:\s+(?:window|app))?", _norm(s))
+    if m:
+        return "close", OWN_APPS[m.group(1)]
+    return None

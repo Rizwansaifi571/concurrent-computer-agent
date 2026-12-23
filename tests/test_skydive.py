@@ -218,3 +218,71 @@ def test_r3_1_a_503_retry_on_a_skydive_click_call_does_not_crash_the_log(tmp_pat
         return p, await p.plan(b"jpeg", "click", model_trace(2))
     p, res = asyncio.run(go())
     assert res.error == "HTTP_503" and p.sent == 2
+
+
+SENTENCES = ["Open the YouTube and play some music", "Play kya baat hai on YouTube", "Play romantic song on YouTube",
+             "Open calculator", "calculate five multiplied by six", "Open Notepad and write hello world",
+             "Close the calculator", "Close Notepad", "Open my Gmail"]
+
+
+def test_r3_2_noise_sends_nothing_but_every_real_sentence_reaches_a_handler():
+    from cua.skydive import decide_final, worth_asking
+    assert not worth_asking("Please don't forget to subscribe to our channel")
+    assert decide_final(None, 0, False, "Please don't forget to subscribe to our channel", 1)[0] == "ignore"
+    for s in SENTENCES:
+        assert worth_asking(s) and decide_final(None, 0, False, s, 1)[0] == "new", s
+
+
+def test_r3_3_instant_local_commands_and_the_rest_go_to_the_planner():
+    from cua.skydive import instant
+    assert instant("Open calculator")[0] == "open"
+    assert instant("Close the calculator") == ("close", "calculator")
+    assert instant("Close Notepad.") == ("close", "notepad")
+    for s in ("Open the YouTube and play some music", "Play kya baat hai on YouTube", "calculate five multiplied by six",
+              "Open Notepad and write hello world", "Open my Gmail"):
+        assert instant(s) is None, s
+
+
+def test_r3_4_plan_steps_are_vetted_login_apps_calculator_and_typed_text():
+    from cua.skydive import LOGIN_MSG, PlanStep, vet
+    P = PlanStep
+    assert vet(P(op="open_site", site="Gmail"), "open my gmail") == (False, LOGIN_MSG)
+    assert vet(P(op="open_app", app="Windows PowerShell"), "open powershell")[0] is False
+    assert vet(P(op="open_app", app="Settings"), "open settings")[0] is False
+    assert vet(P(op="calculate", expression="5*6"), "calculate five multiplied by six")[0]
+    assert not vet(P(op="calculate", expression="5*6; del"), "x")[0]
+    assert vet(P(op="write", text="hello world"), "open north bed and write hello world")[0]
+    assert not vet(P(op="write", text="buy bitcoin now"), "open notepad and write hello world")[0]
+    assert not vet(P(op="key", key="escape"), "press escape")[0] and vet(P(op="key", key="k"), "pause")[0]
+    assert not vet(P(op="click", target="Delete account"), "click it")[0]
+
+
+def test_r3_5_sites_and_start_menu_apps():
+    from cua.skydive import match_start_app, search_url, site_url
+    assert site_url("Wikipedia") == "https://en.wikipedia.org/"
+    assert site_url("some odd site") == "https://www.google.com/search?q=some+odd+site"
+    assert search_url("YouTube", "kya baat hai") == "https://www.youtube.com/results?search_query=kya+baat+hai"
+    apps = [("Windows PowerShell", "{1AC14E77}\\WindowsPowerShell\\v1.0\\powershell.exe"), ("Terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+            ("Snipping Tool", "Microsoft.ScreenSketch_8wekyb3d8bbwe!App"), ("Settings", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"),
+            ("Clock", "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App")]
+    assert match_start_app("snipping tool", apps)[0] == "Snipping Tool"
+    assert match_start_app("clok", apps)[0] == "Clock"
+    assert match_start_app("powershell", apps) is None and match_start_app("terminal", apps) is None
+    assert match_start_app("settings", apps) is None
+
+
+def test_r3_6_early_start_only_when_the_command_sounds_complete():
+    from cua.skydive import sounds_complete
+    assert not sounds_complete("play the first")
+    assert not sounds_complete("open notepad and write")
+    assert sounds_complete("Play kya baat hai on YouTube")
+    assert not sounds_complete("Please don't forget to subscribe to our channel")
+
+
+def test_r3_7_streamed_plan_steps_are_complete_one_by_one():
+    from cua.skydive import complete_steps
+    full = '{"kind":"plan","say":"Opening Notepad {x}","steps":[{"op":"open_app","app":"Notepad"},{"op":"write","text":"hello \\"}\\" world"}]}'
+    cut = full.index('{"op":"write"') + 10
+    assert complete_steps(full[:cut]) == [{"op": "open_app", "app": "Notepad"}]
+    assert complete_steps(full)[1] == {"op": "write", "text": 'hello "}" world'}
+    assert complete_steps('{"kind":"plan","say":"x","st') == []
