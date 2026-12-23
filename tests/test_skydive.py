@@ -848,3 +848,17 @@ def test_r7_11_close_the_window_means_the_current_one():
     from cua.skydive import quick
     for s in ("Close the window", "close this window", "close the app"):
         assert [(x.op, x.app) for x in quick(s)] == [("close_window", "this")], s
+
+
+def test_r7_12_every_runtime_helper_exists():
+    import ast
+    import inspect
+    from cua import skydive_run
+    tree = ast.parse(inspect.getsource(skydive_run))
+    called = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    called |= {n.args[0].id for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "call"
+               and n.args and isinstance(n.args[0], ast.Name)}
+    import builtins
+    missing = [c for c in called if not hasattr(skydive_run, c) and not hasattr(builtins, c)
+               and c not in {"go", "warm", "consume", "cb", "ev", "run"}]
+    assert not missing, missing

@@ -314,6 +314,86 @@ def media_button(hwnd: int, press: Optional[str] = None) -> Optional[str]:
     return name
 
 
+def default_browser_exe() -> Optional[str]:
+    """The user's default browser program (from Windows' https association), e.g. 'chrome.exe'."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\Shell\Associations"
+                            r"\UrlAssociations\https\UserChoice") as k:
+            return skydive.progid_exe(winreg.QueryValueEx(k, "ProgId")[0])
+    except OSError:
+        return None
+
+
+def page_document(hwnd: int) -> tuple[Optional[object], str]:
+    """The web page's document in a browser window (the largest one with an address; Edge also has
+    nameless documents in its own toolbar), and its address."""
+    ua = uia_core._AutomationClient.instance().IUIAutomation
+    cond = ua.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, auto.ControlType.DocumentControl)
+    best = (None, "", -1)
+    for _ in range(10):
+        try:
+            arr = auto.ControlFromHandle(hwnd).Element.FindAll(4, cond)
+            for i in range(arr.Length):
+                d = auto.Control.CreateControlFromElement(arr.GetElement(i))
+                try:
+                    url = d.GetValuePattern().Value or ""
+                except (comtypes_error, AttributeError):
+                    url = ""
+                r = d.BoundingRectangle
+                area = r.width() * r.height()
+                if url.startswith("http") and area > best[2]:
+                    best = (d, url, area)
+        except comtypes_error:
+            pass
+        if best[0] is not None:
+            return best[0], best[1]
+        time.sleep(0.2)
+    return None, ""
+
+
+def page_links(hwnd: int, kind: str = "link", buttons: bool = False) -> list[tuple[str, str, object]]:
+    """Links on the page in our browser window, in page order: (name, url, control). 'video' = YouTube
+    videos; 'link' = links that leave the site (search results first), else all links. Read on this
+    laptop with UI Automation; nothing is sent anywhere."""
+    doc, page = page_document(hwnd)
+    if doc is None:
+        return []
+    ua = uia_core._AutomationClient.instance().IUIAutomation
+    cond = ua.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty, auto.ControlType.HyperlinkControl)
+    if buttons:
+        cond = ua.CreateOrCondition(cond, ua.CreatePropertyCondition(auto.PropertyId.ControlTypeProperty,
+                                                                     auto.ControlType.ButtonControl))
+    try:
+        arr = doc.Element.FindAll(4, cond)
+    except comtypes_error:
+        return []
+    out, seen = [], set()
+    for i in range(min(arr.Length, 400)):  # page order; the first few hundred are enough
+        try:
+            c = auto.Control.CreateControlFromElement(arr.GetElement(i))
+            name = (c.Name or "").strip()
+            r = c.BoundingRectangle
+            try:
+                url = c.GetValuePattern().Value or ""
+            except (comtypes_error, AttributeError):
+                url = ""
+        except (comtypes_error, AttributeError):
+            continue
+        if not name or r.width() <= 0 or r.height() <= 0 or (url and url in seen):
+            continue
+        seen.add(url)
+        out.append((name, url, c))
+    if kind == "video":
+        return [x for x in out if "/watch?v=" in x[1]]
+    if kind == "any":
+        return out
+    from urllib.parse import urlparse
+    host = urlparse(page).netloc
+    away = [x for x in out if urlparse(x[1]).netloc not in ("", host) and "google." not in urlparse(x[1]).netloc]
+    return away or out
+
+
 def close_matching_tabs(hwnd: int, words: str) -> int:
     """In our browser window: press the Close button of every tab whose name has `words` (UI
     Automation Invoke, no mouse). Returns how many were closed."""
