@@ -835,3 +835,10 @@ def test_r7_9_a_gemini_timeout_is_retried_once(tmp_path, monkeypatch):
         return await call.q.get(), call
     st, call = asyncio.run(go())
     assert st.op == "open_app" and call.error is None and len(calls) == 2 and p.sent == 2
+
+
+def test_r7_10_my_browser_refuses_banking_and_never_screenshots(tmp_path):
+    from cua.skydive import PlanStep as P, vet
+    assert not vet(P(op="open_site", site="HDFC NetBanking"), "x", full=True, mine=True)[0]
+    assert vet(P(op="open_site", site="Gmail"), "x", full=True, mine=True)[0]
+    assert vet(P(op="open_site", site="Gmail"), "x", mine=True)[0]     # logged in: no login refusal

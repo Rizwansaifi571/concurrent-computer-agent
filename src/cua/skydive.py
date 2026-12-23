@@ -421,7 +421,7 @@ def sounds_complete(partial: str) -> bool:
     return len(w) >= MIN_EARLY_WORDS and w[-1] not in DANGLING and worth_asking(partial) and not text.has_correction(partial)
 
 
-def vet(step: PlanStep, transcript: str, full: bool = False) -> tuple[bool, str]:
+def vet(step: PlanStep, transcript: str, full: bool = False, mine: bool = False) -> tuple[bool, str]:
     """Is this planned step allowed? (ok, plain-words reason when not). full = --full-access:
     any app or site (login sites open; the user logs in), normal shortcuts, the four user folders."""
     op = step.op
@@ -434,7 +434,9 @@ def vet(step: PlanStep, transcript: str, full: bool = False) -> tuple[bool, str]
         name = step.site or ("google" if op == "search" else "")
         if not name.strip():
             return False, "no site named"
-        if not full and (needs_login(name) or (op == "search" and needs_login(step.query or "") and not step.site)):
+        if mine and not (my_browser_site_ok(name) and my_browser_site_ok(step.query or "")):
+            return False, "I never open banking or payment pages in your browser"
+        if not (full or mine) and (needs_login(name) or (op == "search" and needs_login(step.query or "") and not step.site)):
             return False, LOGIN_MSG
         if op == "search" and not (step.query or "").strip():
             return False, "nothing to search for"
