@@ -167,3 +167,13 @@ def test_6_hedge_uses_the_existing_hedged_call():
     asyncio.run(plan_call(P(), b"j", "i", {}, 0))
     asyncio.run(plan_call(P(), b"j", "i", {}, 1000))
     assert calls == ["plan", ("hedged", 1000)]
+
+
+def test_2b_a_correction_word_fused_by_speech_recognition_still_counts():
+    from cua.skydive import decide_final, split_correction_start
+    assert split_correction_start("NoloFi Music") == "No, loFi Music"   # heard on 23 Dec (synthetic voice)
+    assert split_correction_start("Notepad") == "Notepad" and split_correction_start("Nothing") == "Nothing"
+    kind, joined = decide_final("Search YouTube for Jazz.", 0, False, "NoloFi Music", int(0.5e9))
+    assert kind == "join"
+    steps, _ = split_local(joined)
+    assert steps[0].url.endswith("search_query=lofi+music")

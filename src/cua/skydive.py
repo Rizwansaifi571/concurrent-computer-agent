@@ -150,6 +150,19 @@ def resolve_correction(s: str) -> str:
     return s
 
 
+_NOT_FUSED = {"now", "not", "note", "notes", "notepad", "nothing", "none", "noon", "normal", "north", "nobody",
+              "nope", "notice", "novel", "sorrow"}
+
+
+def split_correction_start(s: str) -> str:
+    """The speech recogniser sometimes glues a correction word to the next word ('No, lo-fi' ->
+    'NoloFi'). Split it back: 'NoloFi Music' -> 'No, loFi Music'. Real words are left alone."""
+    m = re.match(r"\s*(no|sorry|actually)([a-z][\w-]*)(.*)$", s, re.IGNORECASE | re.DOTALL)
+    if not m or (m.group(1) + m.group(2)).lower() in _NOT_FUSED or len(m.group(2)) < 2:
+        return s
+    return f"{m.group(1)}, {m.group(2)}{m.group(3)}"
+
+
 def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bool,
                  new_text: str, new_start_ns: int) -> tuple[str, Optional[str]]:
     """The main engine's continuation rule for a final transcript: stop | join | new | ignore.
@@ -157,6 +170,7 @@ def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bo
     nothing of the previous command was executed yet."""
     if text.is_spoken_stop(new_text):
         return "stop", new_text
+    new_text = split_correction_start(new_text)
     if prev_text and text.is_continuation(new_text) and new_start_ns - prev_final_ns <= text.CONT_WINDOW_S * 1e9:
         return ("ignore", None) if prev_executed else ("join", text.join_continuation(prev_text, new_text))
     return ("new", new_text) if is_command(new_text) else ("ignore", None)
