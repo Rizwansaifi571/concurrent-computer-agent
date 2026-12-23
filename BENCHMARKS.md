@@ -92,6 +92,19 @@ kept in `bench/results/pilot-1.jsonl` and `pilot-2.jsonl` and never enter the be
   spent waiting for the model, not in our code. This is why the run starts only after the probe
   check below.
 
+### First attempt, aborted (not part of the results)
+
+On 23 Dec 2026, 08:30-08:40 UTC, the first run at tag `bench-v1` (after probe-1 passed: P50
+2390 ms, 1 timeout) was stopped by the user because the laptop was needed for work. It was
+stopped for that reason, not because of its results. 42 trials had finished, 1 was cut
+(INTERRUPTED) and 1 had started but not finished, of 150. They are kept unchanged in
+`bench/results/bench-v1-aborted.jsonl` and are not used in any result. The run is restarted
+from zero with a new probe, at the same tag (same code, voices and settings), and is not resumed.
+
+Note: the harness did not stop with its clean "EMERGENCY STOP" message. Both sessions ended with
+a crash because the test app had already closed, and no emergency-stop event was logged.
+Why is not known yet.
+
 ## Method
 
 Rules written down before the run, at the frozen tag `bench-v1`:
