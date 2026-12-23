@@ -648,6 +648,11 @@ def player_button(names: list[str]) -> Optional[str]:
 
 # ---------- round 5: better hearing ----------
 
+# Speech recognition is biased to these (bench/skydive_asr_compare.py: medium + these keyterms made
+# 15 wrong words on the 15 checklist sentences in 2 voices, against 35 for small without them).
+SPEECH_KEYTERMS = ["Chrome", "YouTube Music", "Kya Baat Hai", "Harrdy Sandhu", "Notepad", "Sky Dive", "Calculator",
+                   "GitHub", "repositories", "VS Code", "screenshot", "Desktop", "Minimise", "Windows Settings",
+                   "AI news"]
 EAR_OPS = {"calculate", "search", "play_youtube", "write", "create_folder"}
 KNOWN_APPS = set(OWN_APPS) | {"vs code", "vscode", "visual studio code", "code", "file explorer", "explorer", "word",
                               "excel", "powerpoint", "snipping tool", "camera", "photos", "clock", "calendar"}

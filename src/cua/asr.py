@@ -84,6 +84,10 @@ class SpeechListener:
         self._stop = threading.Event()
         self._ring: collections.deque = collections.deque(maxlen=400)  # (t_ns at block end, samples, rate)
 
+    def set_keyterms(self, terms: list[str]) -> None:
+        """Bias recognition towards these words (applies to streams started after this)."""
+        self._tr.set_keyterms(terms)
+
     def _keep(self, samples: np.ndarray, sr: int) -> None:
         """Remember recent audio (about 20 s) so a command's clip can go to the Skydive planner."""
         self._ring.append((time.perf_counter_ns(), samples, sr))

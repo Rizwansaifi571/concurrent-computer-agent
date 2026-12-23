@@ -1,0 +1,91 @@
+{"model": "small", "keyterms": false, "voice": "male", "want": "Open Google Chrome", "heard": "Open Google Chrome.", "err": 0, "delay_ms": 191}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Open YouTube Music and play Kya Baat Hai by Harrdy Sandhu", "heard": "Open YouTube Music and Play. Kaya bought high buy. Harry Sandu.", "err": 6, "delay_ms": 322}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Pause the song", "heard": "Post a song", "err": 2, "delay_ms": 178}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Set volume to forty percent", "heard": "Set volume to 40%.", "err": 0, "delay_ms": 293}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Open Notepad and type Hello Sky Dive", "heard": "Open Notepad End Type Hello, SkyDive.", "err": 1, "delay_ms": 338}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Create a folder named SkyDive on Desktop", "heard": "Create a folder. named Skydive on desktop.", "err": 0, "delay_ms": 409}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Open Calculator and calculate one hundred twenty-five times forty-eight", "heard": "Open Calculator and calculate. 125 times 48.", "err": 0, "delay_ms": 239}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Search Google for the latest AI news", "heard": "Search Google for the latest iNews.", "err": 2, "delay_ms": 330}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Open GitHub and navigate to my repositories", "heard": "Open GitHub and navigate to My Repositories.", "err": 0, "delay_ms": 419}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Open VS Code", "heard": "Open VS Code.", "err": 0, "delay_ms": 197}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Switch to Chrome", "heard": "Switch to Chrome.", "err": 0, "delay_ms": 185}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Take a screenshot and save it to Desktop", "heard": "Take a screenshot and save it to desktop.", "err": 0, "delay_ms": 361}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Minimise all windows", "heard": "Minimize all windows.", "err": 1, "delay_ms": 296}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Open Windows Settings", "heard": "Open Windows Settings.", "err": 0, "delay_ms": 252}
+{"model": "small", "keyterms": false, "voice": "male", "want": "Stop all ongoing agent actions", "heard": "Stop all ongoing agent actions.", "err": 0, "delay_ms": 378}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Open Google Chrome", "heard": "Open Google Chrome.", "err": 0, "delay_ms": 304}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Open YouTube Music and play Kya Baat Hai by Harrdy Sandhu", "heard": "Open YouTube Music and Play. Taya bought Hi-Bye, Harry Sandu.", "err": 6, "delay_ms": 296}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Pause the song", "heard": "Pause the song.", "err": 0, "delay_ms": 228}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Set volume to forty percent", "heard": "Set volume to 40%.", "err": 0, "delay_ms": 247}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Open Notepad and type Hello Sky Dive", "heard": "Open Notepad and type Hello Sky Dive.", "err": 0, "delay_ms": 353}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Create a folder named SkyDive on Desktop", "heard": "Create a folder named skydive on desktop.", "err": 0, "delay_ms": 361}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Open Calculator and calculate one hundred twenty-five times forty-eight", "heard": "Copin calculator and calculate 125 times 40th times 40th times 40th times 40th times 40th", "err": 14, "delay_ms": 997}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Search Google for the latest AI news", "heard": "Search Google for the latest iNews.", "err": 2, "delay_ms": 480}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Open GitHub and navigate to my repositories", "heard": "Open GitHub and navigate to My Repositories.", "err": 0, "delay_ms": 475}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Open VS Code", "heard": "Open VS Code.", "err": 0, "delay_ms": 237}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Switch to Chrome", "heard": "Switch to Chrome", "err": 0, "delay_ms": 292}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Take a screenshot and save it to Desktop", "heard": "Take a screenshot and save it to desktop.", "err": 0, "delay_ms": 261}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Minimise all windows", "heard": "Minimize all windows", "err": 1, "delay_ms": 347}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Open Windows Settings", "heard": "Open Windows Settings", "err": 0, "delay_ms": 356}
+{"model": "small", "keyterms": false, "voice": "female", "want": "Stop all ongoing agent actions", "heard": "Stop all ongoing agent actions.", "err": 0, "delay_ms": 419}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Open Google Chrome", "heard": "Open Google Chrome.", "err": 0, "delay_ms": 231}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Open YouTube Music and play Kya Baat Hai by Harrdy Sandhu", "heard": "Open YouTube Music and Play. Kaya Bot Hi-Bai Harry Sandu.", "err": 6, "delay_ms": 387}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Pause the song", "heard": "Post a song", "err": 2, "delay_ms": 213}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Set volume to forty percent", "heard": "Set volume to 40%", "err": 0, "delay_ms": 325}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Open Notepad and type Hello Sky Dive", "heard": "Open Notepad and Type. Hello skydive.", "err": 0, "delay_ms": 406}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Create a folder named SkyDive on Desktop", "heard": "Create a folder. named Skydive on desktop.", "err": 0, "delay_ms": 466}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Open Calculator and calculate one hundred twenty-five times forty-eight", "heard": "Open Calculator and calculate. 125 times. 48.", "err": 0, "delay_ms": 262}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Search Google for the latest AI news", "heard": "Search Google for the latest iNews.", "err": 2, "delay_ms": 462}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Open GitHub and navigate to my repositories", "heard": "Open GitHub and navigate to My Repositories.", "err": 0, "delay_ms": 475}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Open VS Code", "heard": "Open VS Code.", "err": 0, "delay_ms": 336}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Switch to Chrome", "heard": "Switch to Chrome.", "err": 0, "delay_ms": 204}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Take a screenshot and save it to Desktop", "heard": "Take a screenshot and save it to desktop.", "err": 0, "delay_ms": 343}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Minimise all windows", "heard": "Minimize all windows.", "err": 1, "delay_ms": 401}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Open Windows Settings", "heard": "Open Windows Settings", "err": 0, "delay_ms": 288}
+{"model": "medium", "keyterms": false, "voice": "male", "want": "Stop all ongoing agent actions", "heard": "Stop all ongoing agent actions.", "err": 0, "delay_ms": 471}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Open Google Chrome", "heard": "Copen Google Chrome", "err": 1, "delay_ms": 447}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Open YouTube Music and play Kya Baat Hai by Harrdy Sandhu", "heard": "Open YouTube Music and Play K about high by Harry Sandu", "err": 5, "delay_ms": 513}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Pause the song", "heard": "Pause the song.", "err": 0, "delay_ms": 306}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Set volume to forty percent", "heard": "Set volume to 40%", "err": 0, "delay_ms": 342}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Open Notepad and type Hello Sky Dive", "heard": "Open Notepad and type Hello Sky Dive.", "err": 0, "delay_ms": 406}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Create a folder named SkyDive on Desktop", "heard": "Create a folder named Skydive on desktop.", "err": 0, "delay_ms": 445}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Open Calculator and calculate one hundred twenty-five times forty-eight", "heard": "Open Calculator and Calculate 125 times 48.", "err": 0, "delay_ms": 749}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Search Google for the latest AI news", "heard": "Search Google for the latest iNews.", "err": 2, "delay_ms": 470}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Open GitHub and navigate to my repositories", "heard": "Open GitHub and navigate to My Repositories.", "err": 0, "delay_ms": 577}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Open VS Code", "heard": "Open VS Code", "err": 0, "delay_ms": 395}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Switch to Chrome", "heard": "Switch to Chrome", "err": 0, "delay_ms": 286}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Take a screenshot and save it to Desktop", "heard": "Take a screenshot and save it to desktop.", "err": 0, "delay_ms": 380}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Minimise all windows", "heard": "Minimize all windows", "err": 1, "delay_ms": 358}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Open Windows Settings", "heard": "Open Windows Settings", "err": 0, "delay_ms": 385}
+{"model": "medium", "keyterms": false, "voice": "female", "want": "Stop all ongoing agent actions", "heard": "Stop all ongoing agent actions.", "err": 0, "delay_ms": 561}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Open Google Chrome", "heard": "Open Google Chrome.", "err": 0, "delay_ms": 186}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Open YouTube Music and play Kya Baat Hai by Harrdy Sandhu", "heard": "Open YouTube Music and Play. Kya Baat Hai Bai Harry Sandu.", "err": 3, "delay_ms": 328}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Pause the song", "heard": "Post a song", "err": 2, "delay_ms": 221}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Set volume to forty percent", "heard": "Set volume to 40%", "err": 0, "delay_ms": 336}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Open Notepad and type Hello Sky Dive", "heard": "Open Notepad and Type. Hello Sky Dive.", "err": 0, "delay_ms": 393}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Create a folder named SkyDive on Desktop", "heard": "Create a folder. named Skydive on desktop.", "err": 0, "delay_ms": 410}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Open Calculator and calculate one hundred twenty-five times forty-eight", "heard": "Open Calculator and calculate. 125 times. 48.", "err": 0, "delay_ms": 261}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Search Google for the latest AI news", "heard": "Search Google for the latest iNews.", "err": 2, "delay_ms": 463}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Open GitHub and navigate to my repositories", "heard": "Open GitHub and navigate to My Repositories.", "err": 0, "delay_ms": 351}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Open VS Code", "heard": "Open VS Code.", "err": 0, "delay_ms": 259}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Switch to Chrome", "heard": "Switch to Chrome.", "err": 0, "delay_ms": 271}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Take a screenshot and save it to Desktop", "heard": "Take a screenshot and save it to desktop.", "err": 0, "delay_ms": 483}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Minimise all windows", "heard": "Minimize all windows.", "err": 1, "delay_ms": 337}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Open Windows Settings", "heard": "Open Windows Settings", "err": 0, "delay_ms": 332}
+{"model": "medium", "keyterms": true, "voice": "male", "want": "Stop all ongoing agent actions", "heard": "Stop all ongoing agent actions.", "err": 0, "delay_ms": 533}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Open Google Chrome", "heard": "Copen Google Chrome", "err": 1, "delay_ms": 350}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Open YouTube Music and play Kya Baat Hai by Harrdy Sandhu", "heard": "Open YouTube Music and Play Kya Baat Hai Bai, Harry Sandu", "err": 3, "delay_ms": 388}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Pause the song", "heard": "Pause the song.", "err": 0, "delay_ms": 361}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Set volume to forty percent", "heard": "Set volume to 40%", "err": 0, "delay_ms": 391}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Open Notepad and type Hello Sky Dive", "heard": "Open Notepad and type Hello Sky Dive.", "err": 0, "delay_ms": 407}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Create a folder named SkyDive on Desktop", "heard": "Create a folder named Skydive on Desktop.", "err": 0, "delay_ms": 350}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Open Calculator and calculate one hundred twenty-five times forty-eight", "heard": "Open Calculator and Calculate 125 x 48.", "err": 0, "delay_ms": 858}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Search Google for the latest AI news", "heard": "Search Google for the latest iNews.", "err": 2, "delay_ms": 534}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Open GitHub and navigate to my repositories", "heard": "Open GitHub and navigate to My repositories.", "err": 0, "delay_ms": 555}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Open VS Code", "heard": "Open VS Code", "err": 0, "delay_ms": 340}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Switch to Chrome", "heard": "Switch to Chrome", "err": 0, "delay_ms": 289}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Take a screenshot and save it to Desktop", "heard": "Take a screenshot and save it to desktop.", "err": 0, "delay_ms": 378}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Minimise all windows", "heard": "Minimize all windows", "err": 1, "delay_ms": 389}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Open Windows Settings", "heard": "Open Windows Settings", "err": 0, "delay_ms": 385}
+{"model": "medium", "keyterms": true, "voice": "female", "want": "Stop all ongoing agent actions", "heard": "Stop all ongoing agent actions.", "err": 0, "delay_ms": 564}
+{"decision": {"medium": true, "why": "35 -> 20 wrong words (fixed 3, worse 1), median delay 313 -> 391 ms", "keyterms": true, "why_kt": "20 -> 15 wrong words (fixed 2, worse 0), median delay 391 -> 370 ms", "keyterm_list": ["Chrome", "YouTube Music", "Kya Baat Hai", "Harrdy Sandhu", "Notepad", "Sky Dive", "Calculator", "GitHub", "repositories", "VS Code", "screenshot", "Desktop", "Minimise", "Windows Settings", "AI news"]}}

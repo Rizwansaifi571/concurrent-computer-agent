@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -50,6 +51,7 @@ BROWSER_EXE = next((p for p in CHROME_PATHS if p.exists()), None)  # Chrome if i
 PROFILE = ROOT / ".skydive" / ("chrome-profile" if BROWSER_EXE else "edge-profile")  # agent's own, signed out
 LEDGER = ROOT / "bench" / "results" / "requests_skydive.jsonl"
 DAY_CAP = 170
+SPEECH_ARCH = "medium"  # Skydive only: fewer wrong words than small for +78 ms (bench/skydive_asr_compare.py)
 NOTEPAD_GAP_S = 0.04  # between typed characters in Notepad (10 ms still dropped and repeated letters)
 INTENT_TIMEOUT_S = 8.0
 SPEECH_VOICES = {"male": ("zipvoice_indian_male", "en-us"), "female": ("zipvoice_indian_female", "en-us")}  # Moonshine TTS
@@ -1503,9 +1505,10 @@ async def run(a, ledger_add) -> None:
     limit = max(0, min(a.limit, DAY_CAP - used_today()))  # 0 = local commands only
     if used_today() >= DAY_CAP:
         print(f"Skydive: today's {DAY_CAP} Gemini requests are used up; local commands only.")
-    s = Settings()
+    s = dataclasses.replace(Settings(), asr_arch=SPEECH_ARCH)
     log = EventLog(ROOT / "logs" / "skydive.jsonl", run_id)
     agent = Agent(s, log)
+    agent.listener.set_keyterms(skydive.SPEECH_KEYTERMS)
     agent.planner.cfg = agent.planner.cfg.model_copy(update={"system_instruction": SKY_SYSTEM})
     panel = Panel(checklist=getattr(a, "checklist", False))
     log.emit("skydive_panel", excluded_from_capture=panel.excluded)

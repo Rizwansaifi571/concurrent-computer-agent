@@ -638,3 +638,11 @@ def test_r5_9_save_audio_writes_the_clip_and_what_was_heard(tmp_path):
 def test_r5_10_todays_limit_is_170():
     from cua.skydive_run import DAY_CAP
     assert DAY_CAP == 170
+
+
+def test_r5_11_skydive_hears_with_medium_and_the_command_keyterms_main_engine_unchanged():
+    from cua.config import Settings
+    from cua.skydive import SPEECH_KEYTERMS
+    from cua.skydive_run import SPEECH_ARCH
+    assert SPEECH_ARCH == "medium" and Settings().asr_arch == "small"   # bench/results/skydive_asr_compare.jsonl
+    assert {"Notepad", "Kya Baat Hai", "AI news"} <= set(SPEECH_KEYTERMS)
