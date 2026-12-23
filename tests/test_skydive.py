@@ -123,7 +123,7 @@ def test_2_corrections_use_the_continuation_rule_and_keep_only_what_was_meant():
     assert decide_final("Search YouTube for jazz.", 0, True, "No, lo-fi music.", int(0.5e9)) == \
         ("redo", "Search YouTube for jazz. Correction: lo-fi music")
     assert decide_final("Search YouTube for jazz.", 0, False, "No, lo-fi music.", int(3e9))[0] == "redo"
-    assert decide_final(None, 0, False, "I love this song", 0)[0] == "ignore"
+    assert decide_final(None, 0, False, "I love this song", 0, strict=True)[0] == "ignore"  # round 6: only while a video plays
     assert decide_final(None, 0, False, "Scroll down.", 0) == ("new", "Scroll down.")
     assert decide_final("Play the first video.", 0, True, "Stop.", int(0.5e9)) == ("stop", "Stop.")
 
@@ -232,7 +232,7 @@ SENTENCES = ["Open the YouTube and play some music", "Play kya baat hai on YouTu
 def test_r3_2_noise_sends_nothing_but_every_real_sentence_reaches_a_handler():
     from cua.skydive import decide_final, worth_asking
     assert not worth_asking("Please don't forget to subscribe to our channel")
-    assert decide_final(None, 0, False, "Please don't forget to subscribe to our channel", 1)[0] == "ignore"
+    assert decide_final(None, 0, False, "Please don't forget to subscribe to our channel", 1, strict=True)[0] == "ignore"  # round 6: only while a video plays
     for s in SENTENCES:
         assert worth_asking(s) and decide_final(None, 0, False, s, 1)[0] == "new", s
 
@@ -373,8 +373,8 @@ def test_r3_11_a_pause_inside_a_command_joins_the_two_halves():
     k, s = decide_final("Calculate 5.", 0, False, "multiplied by 6.", int(0.4e9))
     assert k == "join" and "Calculate 5" in s and "multiplied by 6" in s
     assert decide_final("Open Notepad Android.", 0, False, "Hello world.", int(0.4e9))[0] == "join"
-    assert decide_final("Calculate 5.", 0, True, "multiplied by 6.", int(0.4e9))[0] == "ignore"   # already acted
-    assert decide_final("Calculate 5.", 0, False, "multiplied by 6.", int(3e9))[0] == "ignore"    # too late
+    assert decide_final("Calculate 5.", 0, True, "multiplied by 6.", int(0.4e9), strict=True)[0] == "ignore"  # round 6: only while a video plays   # already acted
+    assert decide_final("Calculate 5.", 0, False, "multiplied by 6.", int(3e9), strict=True)[0] == "ignore"  # too late (round 6: while a video plays; else Gemini decides)
     assert decide_final("Open calculator.", 0, False, "Close Notepad.", int(0.4e9))[0] == "new"   # a command itself
 
 
@@ -692,7 +692,7 @@ def test_r6_5_spoken_fixes_notebook_drive_to_right_i_said():
     assert fix_words("Open notebook, And drive to hello world 5 times") == "Open Notepad, And write hello world 5 times"
     assert fix_words("right hello world") == "write hello world"
     assert fix_words("turn right") == "turn right" and fix_words("I said pause the song") == "pause the song"
-    assert quick(fix_words("Open notebook"))[0].app == "Notepad"
+    assert quick(fix_words("Open notebook"))[0].app.lower() == "notepad"
 
 
 def test_r6_6_new_ops_close_tabs_open_edge_folders_window_screenshot():

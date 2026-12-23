@@ -663,6 +663,7 @@ class Skydive:
         self.checklist = panel.state["items"] is not None
         self.save_audio = False                  # --save-audio
         self.full = False                        # --full-access (off by default)
+        self.playing = False                     # a video plays in our browser: keep the local noise filter
         self.items: list[str] = [""] * len(skydive.CHECKLIST)
         self.watch = Watch(agent, self._stop_from_thread)
         self.watch.start()
@@ -696,11 +697,16 @@ class Skydive:
         u["final"] = True
         u["stable"].cancel()
         prev = self.prev
+        fixed = skydive.fix_words(ev.text)
         kind, said = skydive.decide_final(prev and prev["text"], prev["final_ns"] if prev else 0,
-                                          bool(prev and prev["r"].get("executed")), ev.text, u["start_ns"])
-        self.log.emit("skydive_heard", text=ev.text, decision=kind, utt=ev.utt_id)
+                                          bool(prev and prev["r"].get("executed")), fixed, u["start_ns"],
+                                          strict=self.playing)
+        self.log.emit("skydive_heard", text=ev.text, fixed=fixed, decision=kind, utt=ev.utt_id, video_playing=self.playing)
         if kind == "ignore":
             self._cancel_early(u)
+            if self.save_audio and ev.utt_id >= 0:
+                save_clip(AUDIO, self.agent.listener.clip_wav(u["start_ns"] - int(0.6e9), ev.t_ns),
+                          {"said": ev.text, "status": "IGNORED", "video_playing": self.playing})
             print(f"[IGNORED] {ev.text!r}: not a command, nothing sent", flush=True)
             if not (self.task and not self.task.done()):
                 self.panel.set(heard=ev.text, state="ignored (not a command)", action="", time="", mode="")
@@ -1258,6 +1264,7 @@ class Skydive:
                     await asyncio.sleep(0.15)
                     if (await self.agent.executor.call(media_button, self.win.hwnd) or "").startswith("Pause"):
                         rec["site"] = "YouTube Music"
+                        self.playing = True
                         return
             rec["fallback"] = "YouTube Music did not play signed out: normal YouTube"
         await self.open(skydive.LocalStep("browser", skydive.search_url("youtube", query), f"search YouTube for {query}"),
@@ -1271,6 +1278,7 @@ class Skydive:
             await asyncio.sleep(0.1)
             if "results" not in window_title(self.win.hwnd).lower() and window_title(self.win.hwnd).lower().startswith(hit[0][:12].lower()):
                 break
+        self.playing = True
 
     async def _click_video(self, hit: tuple, rec: dict) -> bool:
         """Click the found video; if it is off screen, open its fixed YouTube address instead."""

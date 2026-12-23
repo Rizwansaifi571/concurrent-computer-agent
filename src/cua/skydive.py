@@ -171,7 +171,7 @@ def split_correction_start(s: str) -> str:
 
 
 def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bool,
-                 new_text: str, new_start_ns: int) -> tuple[str, Optional[str]]:
+                 new_text: str, new_start_ns: int, strict: bool = False) -> tuple[str, Optional[str]]:
     """The main engine's continuation rule for a final transcript: stop | join | new | ignore.
     A correction that starts within CONT_WINDOW_S of the previous final joins it, but only if
     nothing of the previous command was executed yet."""
@@ -184,8 +184,14 @@ def decide_final(prev_text: Optional[str], prev_final_ns: int, prev_executed: bo
     starts_and = text.words(new_text)[:1] in (["and"], ["then"], ["also"])
     if soon and (text.is_continuation(new_text) or starts_and or not worth_asking(new_text)):
         # a correction, or the rest of a command split by a pause ('Calculate 5.' + 'multiplied by 6.')
-        return ("ignore", None) if prev_executed else ("join", text.join_continuation(prev_text, new_text))
-    return ("new", new_text) if worth_asking(new_text) else ("ignore", None)
+        if not prev_executed:
+            return "join", text.join_continuation(prev_text, new_text)
+        if strict:
+            return "ignore", None
+    if strict:  # a video is playing: its own audio must not start tasks
+        return ("new", new_text) if worth_asking(new_text) else ("ignore", None)
+    # otherwise any speech of 2+ words goes to the planner, which hears the audio and decides
+    return ("new", new_text) if len(text.words(new_text)) >= 2 or worth_asking(new_text) else ("ignore", None)
 
 
 _DROP = {"please", "now", "the", "it", "video", "a", "bit", "little", "again", "this", "song", "music"}
@@ -791,3 +797,16 @@ def private_window(title: str, exe: str) -> bool:
 def needs_confirm(st: PlanStep, own: bool) -> bool:
     """Closing a window the agent did not open needs a spoken 'confirm' (screen text never counts)."""
     return st.op == "close_window" and not own
+
+
+
+_I_SAID = re.compile(r"^\s*(?:i said|i say|i told you)\b[\s,:]*", re.I)
+_WRITE = re.compile(r"(^|\b(?:and|then)\s+|,\s*)(?:drive to|drive|right|rite)\s+(?!click)", re.I)
+
+
+def fix_words(s: str) -> str:
+    """Words the recogniser often gets wrong for this user, fixed before anything else:
+    'notebook' = Notepad, 'drive to' / 'right' at the start of a command = write, a leading 'I said'."""
+    s = _I_SAID.sub("", s or "")
+    s = re.sub(r"\bnote ?book\b", "Notepad", s, flags=re.I)
+    return _WRITE.sub(lambda m: m.group(1) + "write ", s)
