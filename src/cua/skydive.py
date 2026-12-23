@@ -97,6 +97,8 @@ def check_step(action: ModelAction, goal: str, control_name: str = "", confirmed
         return Verdict(True)
     if a not in ("click", "double_click", "scroll", "type", "key"):
         return Verdict(False, "POLICY_DENY", f"action {a} not allowed")
+    if a in ("click", "double_click") and not (action.target or "").strip():
+        return Verdict(False, "UNCLEAR_TARGET", "the model gave no label for what it would click")
     for where in (action.target or "", control_name or "", action.text or ""):
         hit = _has(where, REFUSED)
         if hit:

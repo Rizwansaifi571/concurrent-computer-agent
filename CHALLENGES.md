@@ -362,3 +362,18 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
 - **Fix:** none. Without a cause, changing the check would only hide it. The benchmark keeps the
   check as is; any repeat is reported as a failure with this cause noted.
 - **Evidence:** pilot-1 trial row (`code`, `obstruction`), and the repro result above.
+
+## 27. Skydive mode: real apps (branch skydive-mode)
+- **Calculator opened a second window; we acted on the old one.** Each `calc.exe` opens a new
+  window and the finder took the first "Calculator" in z-order, so the task paused ("another
+  window in front") for 20 s. Fix: windows that existed before the launch are skipped. Also, a
+  click landed while a new Calculator was still growing; fix: wait until the size is stable and
+  the centre belongs to the window. Evidence: `logs/skydive.jsonl` skydive_paused (target vs
+  foreground hwnd), then 7, +, 8 clicked with visible changes.
+- **Calculator multi-step still fails (unverified cause).** The model's 4th action had an empty
+  target (now refused: UNCLEAR_TARGET, with a test), and the display showed "(0 Minus (" after
+  clicks the model labelled 7, +, 8, so some clicks hit other buttons. Not diagnosed; the real
+  control name under each click is now logged (`control_at_point`). Stopped after 3 attempts.
+- **Google multi-step ("click the search box, type ..., press enter") not achieved.** 4 tries:
+  2 Gemini timeouts (6 s), 1 HTTP 503, 1 repeated click (prompt now says never repeat the last
+  action). The model side was mostly the API being slow on 23 Dec.

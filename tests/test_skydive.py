@@ -89,3 +89,9 @@ def test_watch_ignores_the_agents_own_mouse_moves_but_stops_on_the_users(monkeyp
     estop.trigger("hotkey Ctrl+Alt+X")
     time.sleep(0.1)
     assert stops[-1].startswith("emergency stop")
+
+
+def test_a_click_without_a_target_label_is_refused():
+    assert check_step(act(target=""), "click equals").code == "UNCLEAR_TARGET"
+    assert check_step(act("double_click", target=" "), "open it").code == "UNCLEAR_TARGET"
+    assert check_step(act("scroll", target="", scroll=3), "scroll down").ok  # scrolling needs no label

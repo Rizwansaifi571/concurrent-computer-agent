@@ -47,11 +47,12 @@ SKY_SYSTEM = (
     "toward the GOAL, taking DONE SO FAR into account. If the GOAL is already achieved, return "
     "action 'noop' with target 'done'. If it is impossible, unclear, or needs a password, sign-in, "
     "payment or deleting something, return 'noop' with target 'blocked'. To type, first click the "
-    "text box if it does not have focus; put in 'text' only words from the GOAL. "
+    "text box if it does not have focus; put in 'text' only words from the GOAL. Never repeat the "
+    "last action in DONE SO FAR: a text box clicked there already has focus, so type next. "
     "x and y are integers 0-999, normalised to the screenshot width and height, at the centre of "
     "the element. For 'scroll', give x and y over the area and 'scroll' in notches (positive = "
     "down, use 5). For 'key', use names like 'enter', 'space' or 'k'. 'target' is the visible "
-    "label of the element (for a video, its title)."
+    "label of the element (for a video, its title; for a symbol button, its symbol, e.g. '='); never empty."
 )
 LABEL = {"browser": "browser", "calculator": "Calculator", "notepad": "Notepad"}
 EDGE_PATHS = [Path(os.environ.get(v, d)) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
@@ -123,9 +124,12 @@ def _ours_edge(pid: int) -> bool:
         return False
 
 
-def find_window(app: str) -> Optional[tuple[int, int, str]]:
-    """The allowed window for an app, or None. Edge: only our own profile, never the user's."""
+def find_window(app: str, skip: frozenset = frozenset()) -> Optional[tuple[int, int, str]]:
+    """The allowed window for an app, or None. Edge: only our own profile, never the user's.
+    skip: windows that existed before we launched (Calculator opens a new window each time)."""
     for h, pid, cls, title in top_windows():
+        if h in skip:
+            continue
         if (app == "browser" and cls.startswith("Chrome_WidgetWin") and _ours_edge(pid)) or \
                 (app == "calculator" and cls == "ApplicationFrameWindow" and "Calculator" in title) or \
                 (app == "notepad" and cls == "Notepad"):
@@ -386,12 +390,13 @@ class Skydive:
                 raise Stopped("Notepad is already open: I won't look at or change your notes")
             args = ["notepad.exe"]
         before = self.win.hwnd if self.win and st.app == "browser" else None
+        old = frozenset() if st.app == "browser" else frozenset(h for h, *_ in top_windows())
         old_title = window_title(before) if before else None
         subprocess.Popen(args, close_fds=True)  # fixed program and fixed https URL; never a shell
         found = None
         for _ in range(150):  # up to 15 s
             await asyncio.sleep(0.1)
-            found = find_window(st.app)
+            found = find_window(st.app, old)
             if found and st.app == "browser":
                 t = found[2]
                 ready = ("YouTube" in t) if "youtube" in (st.url or "") else ("Google" in t) if "google" in (st.url or "") else True
@@ -407,6 +412,16 @@ class Skydive:
         self.win, self.app = TargetWindow(hwnd, pid), LABEL[st.app]
         if not bring_to_front(hwnd):
             self.log.emit("skydive_front_failed", app=st.app)
+        # Wait until the window has finished opening: same size for 0.5 s and its centre belongs to it
+        # (a new Calculator grows, and its content joins the frame window a moment later).
+        last, since = None, time.monotonic()
+        for _ in range(50):
+            rect = winapi.window_rect(hwnd)
+            if rect != last:
+                last, since = rect, time.monotonic()
+            elif time.monotonic() - since >= 0.5 and root_at((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2) == hwnd:
+                break
+            await asyncio.sleep(0.1)
         if st.app == "notepad":
             tabs = await self.agent.executor.call(notepad_tabs, hwnd)
             if len(tabs) > 1:
@@ -432,8 +447,12 @@ class Skydive:
             if time.monotonic() - t > 20:
                 raise Stopped(f"another window stayed in front of {self.app} for 20 s")
             self.panel.set(state=f"paused: another window is in front of {self.app}")
-            if not logged:
-                self.log.emit("skydive_paused", app=self.app)
+            if not logged:  # class and process only, never window titles (they can be private)
+                fg = winapi.foreground_hwnd()
+                cls = ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(fg, cls, 64)
+                self.log.emit("skydive_paused", app=self.app, target_hwnd=self.win.hwnd, fg_hwnd=fg,
+                              fg_class=cls.value, covered=covered(self.win))
                 logged = True
             await asyncio.sleep(0.2)
 
@@ -469,6 +488,7 @@ class Skydive:
                 raise Stopped(f"{px} is not inside the {self.app} window")
             info = await self.agent.executor.call(self.agent.executor.control_info, *px)
             name = info.get("name") or ""
+        step["control_at_point"] = name  # UI Automation's name for what is really under the click
         v = skydive.check_step(a, goal, name, confirmed)
         if v.code == "NEEDS_CONFIRM":
             self.pending = goal
