@@ -43,8 +43,8 @@ Needs Windows 10 (1903 or later) or Windows 11, 64-bit, Python 3.12 64-bit, a mi
 use, and a Gemini API key (https://aistudio.google.com/apikey).
 
 ```powershell
-git clone <this repo>
-cd <repo folder>
+git clone https://github.com/Rizwansaifi571/concurrent-computer-agent.git
+cd concurrent-computer-agent
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python -m pip install -e .

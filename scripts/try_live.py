@@ -7,7 +7,7 @@
 Shows the live transcript (partials), the action, the result and its times. Acts only inside the
 SCOGO-TEST window it opens; everything else is refused by the agent's own checks.
 
-Request limit: at most --limit (default 20) Gemini requests per session, 503 retries included, and
+Request limit: at most --limit (default 60) Gemini requests per session, 503 retries included, and
 never past the milestone cap (bench/ledger.py). At the limit, further commands get REQUEST_LIMIT.
 
 Emergency stop, any of: Ctrl+Alt+X, the mouse in the top-left corner, or saying "stop"/"cancel".

@@ -16,7 +16,7 @@ captures/
 .idea/
 Thumbs.db
 
-# Private research notes (name other applicants); kept out of the public repo
+# Private research notes
 docs/
 *.egg-info/
 
