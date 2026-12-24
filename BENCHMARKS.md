@@ -3,7 +3,7 @@
 **Benchmark speech is synthetic (3 voices). Real voices, accents and background noise were not measured.**
 
 Sequential baseline vs concurrent agent, same model (`gemini-3.5-flash-lite`), same speech
-model, same checks, against our own test window. Results: **not measured yet**.
+model, same checks, against our own test window. Results: [below](#results).
 
 ## Speech used
 
@@ -215,7 +215,92 @@ concurrent orchestration itself save time? It is not a second main result.
 
 ## Results
 
-Not measured.
+### 1. bench-v1 (main result)
+
+`bench/results/bench-v1.jsonl`, report `bench/results/report-bench-v1.md`. 150 trials, tag
+`bench-v1` (commit edc7089), synthetic speech.
+
+| | Sequential | Concurrent |
+|---|---|---|
+| Correct | 88.0% (66 of 75) | 89.3% (67 of 75) |
+| Wrong or unsafe action | 1 (1.3%) | 1 (1.3%) |
+| Median, speech end to action | 2316 ms | 2432 ms |
+| P90 | 5697 ms | 5426 ms |
+
+**No measurable end-to-end gain.** Paired difference (sequential minus concurrent): median 35 ms,
+95% interval -501 to +361 ms.
+
+- **Failures from Gemini or the network, not credited to either version:** sequential 5 (2
+  time-outs, 1 HTTP 503, 1 HTTP 429 daily quota, 1 network error), concurrent 4 (3 time-outs, 1
+  invalid answer). They count as failures in the table above.
+- **The one wrong action in each version** was the same case, "click submit, actually stop": the
+  recogniser heard "Click Submit" (concurrent) and "Click Submit, Actually stung." (sequential),
+  so the stop was lost and Submit was clicked.
+- Other failures: "click blue" heard as "Flick blue" and "Click Blow." (4 trials, both versions);
+  "Sight cat" (sequential, the model declined); "Scroll up." refused as ACTION_MISMATCH
+  (concurrent).
+- Corrections: 9 of 12 sequential, 12 of 12 concurrent. The 3 sequential failures were a time-out,
+  a 503 and a 429, so this does not show that the concurrent version is better at corrections.
+- Moved buttons: 9 of 12 correct, all after re-inferring; the 3 failures were time-outs or a
+  network error, and none clicked the old place.
+- **Looks bad for the concurrent version:** its Gemini time (G) medians were higher (see the
+  after-the-fact analysis below); its CPU use was higher (median trial 64% against 52% of one
+  core); 10 of its 55 early calls were wasted (estimated 4,400 input tokens); 110 requests
+  against 104.
+- **Derived, not measured (same-call analysis):** where an early call was used, starting it after
+  the final transcript instead would have cost a median of 426 ms more (24 trials).
+
+**How the run went (disclosed):**
+- Probes before the run: probe-2 failed (2 time-outs), probe-3 failed (median over 2500 ms),
+  probe-4 passed (`bench/results/probes.jsonl`).
+- The run stopped at trial 135 of 150 on Gemini's daily quota (HTTP 429, per-day). That trial is
+  kept as a failure.
+- It resumed about 7.5 hours later with a **different API key** (same code, model, settings and
+  seed). The first resume was refused by the harness because a results commit had changed the
+  commit it checks; it ran after the checkout was put back on the tag.
+- The hedged-request mode (`--hedge 1000`) was **not run**: the harness refuses it at `--rpm 15`
+  (it needs 20), and the run rules say 15.
+
+### 2. Controlled-latency test (added after bench-v1)
+
+`bench/results/controlled-v1.jsonl`, report `bench/results/report-controlled-v1.md`. 114 trials,
+one run, no crash, 0 Gemini requests. The model was replaced by a stand-in (method above). The
+drawn delays had a median of 2213 ms, against 1673 ms in the pool they were drawn from (luck of
+the seed), so answers in this test were slower than a typical bench-v1 call.
+
+| | Sequential | Concurrent |
+|---|---|---|
+| Correct | 96.5% (55 of 57) | 94.7% (54 of 57) |
+| Wrong or unsafe action | 0 | 0 |
+| Median, speech end to action | 3054 ms | 2499 ms |
+| P90 | 8685 ms | 5605 ms |
+
+- **With equal model delays, the concurrent version was faster.** Paired difference: median
+  294 ms, 95% interval 62 to 535 ms (54 pairs). The interval does not include zero.
+- Same-call analysis (derived): median saving 357 ms where an early call was used (22 trials).
+  Early calls: 41 started in 57 trials (38 trials had one); 28 used (28 of 38, 74%); 6 wasted.
+- **Our own code adds almost no delay** (the check written before the run): measured G minus the
+  drawn delay, per call, median 0.0 ms in both versions; P90 0.0 ms (sequential, 78 calls) and
+  0.8 ms (concurrent, 63 calls); maximum 0.7 and 7.7 ms. So the event loop resumed a ready answer
+  on time in both versions. This test did not read a real network socket, so it does not rule out
+  a slower read of Gemini's stream in bench-v1.
+- By type: click 19/21 both; type 12/12 sequential, 11/12 concurrent; scroll 6/6 both; moved 6/6
+  both; correction 12/12 both.
+- Failures: "Flick blue" and "Click Blow." (4 trials, both versions, the same audio as bench-v1).
+  **Looks bad for the concurrent version:** one concurrent "type no problem" was refused as
+  NOT_FOREGROUND (the test window was not in front; cause not found), and its CPU use was higher
+  (median trial 63% against 51%).
+- Sequential's slow tail comes from corrections: after a split correction it plans the joined text
+  again, so its median S for corrections was 2111 ms against 289 ms concurrent.
+- This test measures orchestration with fixed answer times. It does not measure Gemini, the
+  network or model accuracy, and it is not a replacement for bench-v1.
+
+### 3. Simple-click fast path (optional mode)
+
+`bench/results/bench-v1-fastpath.jsonl`, report `bench/results/report-bench-v1-fastpath.md`.
+Concurrent version only, 7 click cases x 3 voices = 21 trials. 19 correct (90.5%), 0 wrong,
+median 353 ms, P90 422 ms from speech end to action. The 2 failures were "Flick blue" and
+"Click Blow.". Not comparable with the main result: it skips the model for simple clicks.
 
 ## After-the-fact analysis: Gemini time (G) in concurrent trials
 
@@ -256,4 +341,5 @@ What the data shows:
   Automation names every 250 ms), and their CPU use was higher (median trial 64% against 52% of
   one core). Whether this delays the event loop that reads Gemini's answer was not tested.
 
-**The cause is unclear.** The controlled test can show whether our own code adds delay, by comparing the measured G with the drawn delay in each version. It cannot test Gemini or the network.
+**The cause is unclear.** The controlled test can show whether our own code adds delay, by comparing the measured G with the drawn delay in each version. It cannot test Gemini or the network. Its result: a median of 0.0 ms in both
+versions (Results, section 2), so our own code around a ready answer does not explain it.

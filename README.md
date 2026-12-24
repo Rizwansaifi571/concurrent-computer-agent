@@ -41,7 +41,8 @@ n=60), almost all of it before the first token. Paired with the same command and
 median difference was +416 ms for early calls (95% interval -66 to +1888 ms, n=25) and +100 ms
 for fresh calls (-142 to +1210 ms, n=28). Both intervals include zero, so this may be chance. The
 cause is not known (after-the-fact analysis in BENCHMARKS.md). The controlled test can show whether our own code adds delay, by comparing the measured G with
-the drawn delay in each version. It cannot test Gemini or the network.
+the drawn delay in each version (it found almost none, see below). It cannot test Gemini or the
+network.
 
 The one wrong action in each version was the same command, "click submit, actually stop". The
 speech recogniser heard "Click Submit" (concurrent) and "Click Submit, Actually stung."
@@ -58,7 +59,13 @@ commands x 3 voices = 21 trials: 19 correct, 0 wrong, median 353 ms, P90 422 ms.
 failures were "click blue" misheard as "Flick blue" and "Click Blow."
 (`bench/results/report-bench-v1-fastpath.md`)
 
-**Controlled-latency test** (model replaced by a stand-in with bench-v1's answer times): PENDING.
+**Controlled-latency test** (added after bench-v1; the model replaced by a stand-in with
+bench-v1's answer times, the same delay for both versions; 114 trials, no Gemini calls). With
+equal model delays the concurrent version was faster: median 2499 against 3054 ms, paired
+difference 294 ms (95% interval 62 to 535 ms). Our own code added a median of 0.0 ms around a
+ready answer in both versions (maximum 7.7 ms), so it does not explain bench-v1's higher
+concurrent G medians; a slower read of a real network stream was not tested. This test does not
+measure Gemini, the network or accuracy (`bench/results/report-controlled-v1.md`).
 
 Notes on the run: it stopped at trial 135 of 150 on Gemini's daily quota. It resumed about 7.5
 hours later with a different API key (same code, model and settings). The first resume
