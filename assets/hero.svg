@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" width="800" height="360" role="img" aria-labelledby="t d">
   <title id="t">Voice-driven computer-use agent</title>
-  <desc id="d">A voice wave feeds four loops that run at once, Observe, Listen, Infer and Execute, which end in a cursor clicking a Save button.</desc>
+  <desc id="d">A voice wave feeds four loops that run at once, Observe, Listen, Infer and Execute, which act on real Windows apps: YouTube, Notepad, Calculator and Volume.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0B1020"/>
@@ -58,57 +58,63 @@
   <rect width="800" height="360" rx="24" fill="url(#glowC)"/>
 
   <text class="title" x="40" y="72">Voice-driven computer-use agent</text>
-  <text class="sub" x="40" y="112">Speak a command. It looks, checks, then clicks or types on Windows.</text>
+  <text class="sub" x="40" y="112">Speak, and it works your real Windows apps.</text>
 
   <!-- voice wave -->
   <g fill="url(#wave)">
-    <rect class="bar" x="40"  y="215" width="9" height="30"  rx="4.5" style="animation-delay:0s"/>
-    <rect class="bar" x="56"  y="200" width="9" height="60"  rx="4.5" style="animation-delay:-0.2s"/>
-    <rect class="bar" x="72"  y="185" width="9" height="90"  rx="4.5" style="animation-delay:-0.4s"/>
-    <rect class="bar" x="88"  y="170" width="9" height="120" rx="4.5" style="animation-delay:-0.6s"/>
-    <rect class="bar" x="104" y="190" width="9" height="80"  rx="4.5" style="animation-delay:-0.8s"/>
-    <rect class="bar" x="120" y="175" width="9" height="110" rx="4.5" style="animation-delay:-1.0s"/>
-    <rect class="bar" x="136" y="195" width="9" height="70"  rx="4.5" style="animation-delay:-1.2s"/>
-    <rect class="bar" x="152" y="205" width="9" height="50"  rx="4.5" style="animation-delay:-1.4s"/>
-    <rect class="bar" x="168" y="217" width="9" height="26"  rx="4.5" style="animation-delay:-1.6s"/>
+    <rect class="bar" x="40"  y="210" width="9" height="40"  rx="4.5" style="animation-delay:0s"/>
+    <rect class="bar" x="56"  y="190" width="9" height="80"  rx="4.5" style="animation-delay:-0.3s"/>
+    <rect class="bar" x="72"  y="170" width="9" height="120" rx="4.5" style="animation-delay:-0.6s"/>
+    <rect class="bar" x="88"  y="185" width="9" height="90"  rx="4.5" style="animation-delay:-0.9s"/>
+    <rect class="bar" x="104" y="175" width="9" height="110" rx="4.5" style="animation-delay:-1.2s"/>
+    <rect class="bar" x="120" y="195" width="9" height="70"  rx="4.5" style="animation-delay:-1.5s"/>
+    <rect class="bar" x="136" y="212" width="9" height="36"  rx="4.5" style="animation-delay:-1.8s"/>
   </g>
-  <text class="cap" x="108" y="322">Voice</text>
+  <text class="cap" x="92" y="322">Voice</text>
 
   <!-- arrows -->
   <g stroke="#8B5CF6" stroke-width="3" fill="none" stroke-linecap="round">
-    <path class="flow" d="M194 230 H232"/>
-    <path d="M226 223 L234 230 L226 237"/>
-    <path class="flow" d="M542 230 H582"/>
-    <path d="M576 223 L584 230 L576 237"/>
+    <path class="flow" d="M156 230 H188"/>
+    <path d="M182 223 L190 230 L182 237"/>
+    <path class="flow" d="M470 230 H502"/>
+    <path d="M496 223 L504 230 L496 237"/>
   </g>
 
   <!-- four loops -->
   <g filter="url(#glow)" fill="#0E1730" stroke="#22D3EE" stroke-width="2.5">
-    <rect class="loop" x="250" y="160" width="134" height="60" rx="14" style="animation-delay:0s"/>
-    <rect class="loop" x="396" y="160" width="134" height="60" rx="14" style="animation-delay:-1s"/>
-    <rect class="loop" x="250" y="236" width="134" height="60" rx="14" style="animation-delay:-3s"/>
-    <rect class="loop" x="396" y="236" width="134" height="60" rx="14" style="animation-delay:-2s"/>
+    <rect class="loop" x="204" y="160" width="124" height="60" rx="14" style="animation-delay:0s"/>
+    <rect class="loop" x="336" y="160" width="124" height="60" rx="14" style="animation-delay:-1s"/>
+    <rect class="loop" x="204" y="236" width="124" height="60" rx="14" style="animation-delay:-3s"/>
+    <rect class="loop" x="336" y="236" width="124" height="60" rx="14" style="animation-delay:-2s"/>
   </g>
   <g fill="#22D3EE">
-    <circle class="dot" cx="268" cy="190" r="6" style="animation-delay:0s"/>
-    <circle class="dot" cx="414" cy="190" r="6" style="animation-delay:-1s"/>
-    <circle class="dot" cx="268" cy="266" r="6" style="animation-delay:-3s"/>
-    <circle class="dot" cx="414" cy="266" r="6" style="animation-delay:-2s"/>
+    <circle class="dot" cx="219" cy="190" r="5" style="animation-delay:0s"/>
+    <circle class="dot" cx="351" cy="190" r="5" style="animation-delay:-1s"/>
+    <circle class="dot" cx="219" cy="266" r="5" style="animation-delay:-3s"/>
+    <circle class="dot" cx="351" cy="266" r="5" style="animation-delay:-2s"/>
   </g>
-  <text class="lbl" x="327" y="198">Observe</text>
-  <text class="lbl" x="473" y="198">Listen</text>
-  <text class="lbl" x="327" y="274">Infer</text>
-  <text class="lbl" x="473" y="274">Execute</text>
-  <text class="cap" x="390" y="322">Four loops at once</text>
+  <text class="lbl" x="273" y="197" style="font-size:20px">Observe</text>
+  <text class="lbl" x="405" y="197" style="font-size:20px">Listen</text>
+  <text class="lbl" x="273" y="273" style="font-size:20px">Infer</text>
+  <text class="lbl" x="405" y="273" style="font-size:20px">Execute</text>
+  <text class="cap" x="332" y="322">Four loops at once</text>
 
-  <!-- button and cursor -->
-  <rect x="600" y="204" width="156" height="54" rx="14" fill="url(#btn)" filter="url(#glow)"/>
-  <text class="lbl" x="664" y="239" style="fill:#FFFFFF">Save</text>
-  <circle class="ripple" cx="724" cy="244" r="22" fill="none" stroke="#22D3EE" stroke-width="3"/>
-  <g transform="translate(724 244)">
+  <!-- real apps -->
+  <g fill="#1A1440" stroke="#8B5CF6" stroke-width="2" filter="url(#glow)">
+    <rect x="518" y="160" width="116" height="60" rx="14"/>
+    <rect x="642" y="160" width="116" height="60" rx="14"/>
+    <rect x="518" y="236" width="116" height="60" rx="14"/>
+    <rect x="642" y="236" width="116" height="60" rx="14"/>
+  </g>
+  <text class="lbl" x="576" y="197" style="font-size:20px">YouTube</text>
+  <text class="lbl" x="700" y="197" style="font-size:20px">Notepad</text>
+  <text class="lbl" x="576" y="273" style="font-size:20px">Calculator</text>
+  <text class="lbl" x="700" y="273" style="font-size:20px">Volume</text>
+  <circle class="ripple" cx="744" cy="282" r="20" fill="none" stroke="#22D3EE" stroke-width="3"/>
+  <g transform="translate(744 282)">
     <g class="cursor">
       <path d="M0 0 L0 30 L8 23 L14 36 L19.5 33.5 L13.5 21 L24 21 Z" fill="#FFFFFF" stroke="#0B1020" stroke-width="2" stroke-linejoin="round"/>
     </g>
   </g>
-  <text class="cap" x="678" y="322">Real click</text>
+  <text class="cap" x="610" y="322">Real Windows apps</text>
 </svg>

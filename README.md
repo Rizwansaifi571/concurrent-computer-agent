@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/hero.svg" width="100%" alt="Voice-driven computer-use agent. Speak a command; it looks, checks, then clicks or types on Windows. A voice wave feeds four loops, Observe, Listen, Infer and Execute, which end in a cursor clicking a Save button.">
+  <img src="assets/hero.svg" width="100%" alt="Voice-driven computer-use agent. Speak, and it works your real Windows apps. A voice wave feeds four loops, Observe, Listen, Infer and Execute, which act on YouTube, Notepad, Calculator and Volume.">
 </p>
 
 <p align="center">
@@ -13,17 +13,79 @@
   <a href="#demo">Demo</a> · <a href="ARCHITECTURE.md">Architecture</a> · <a href="BENCHMARKS.md">Benchmarks</a> · <a href="CHALLENGES.md">Challenges</a>
 </p>
 
-You speak a command; the agent looks at the screen, asks a model where to act, checks the answer,
-then moves the real mouse or types. Two versions share every module (speech, capture, model, checks, input) and differ only in
-order:
-**sequential** (one step after another) and **concurrent** (listening, looking, thinking and
-acting at the same time).
+Speak, and it works your real Windows apps: it opens YouTube and plays a video, writes in
+Notepad, calculates in Calculator and sets the volume.
 
 ## Demo
 
 Demo video: _link to be added_
 
+## Say it, and it happens
+
+| | You say | It does | How |
+|---|---|---|---|
+| ▶️ | "open YouTube" | Opens YouTube in the browser | instant |
+| 🔎 | "search YouTube for lo-fi music" | Opens the YouTube results for lo-fi music | Gemini |
+| 🎬 | "play the first video" | Opens the first video on the page | instant |
+| ⏸️ | "pause" | Pauses the video | instant |
+| 📝 | "open Notepad and write hello world" | Opens Notepad and types "hello world" | Gemini |
+| 🧮 | "open Calculator and calculate 5 times 6" | Types 5*6 into Calculator and reads the answer back | Gemini |
+| 🔊 | "set the volume to 40" | Sets the system volume to 40 | instant |
+| 📸 | "take a screenshot of Notepad" | Saves a picture of the Notepad window to the Desktop | instant |
+| 📁 | "open Downloads" | Opens the Downloads folder | instant |
+| 🎵 | "play Kya Baat Hai on YouTube" | Finds the song on YouTube and plays it | Gemini |
+
+**instant** = a fixed local rule, no model. **Gemini** = numbers, search words, typed text and
+names: Gemini hears the audio and plans the steps. Checked with `skydive.quick` and
+`skydive.needs_ears`, the rules the runtime uses. Real-app mode was tested live, not benchmarked.
+
+## Quick start
+
+Windows 10 (1903+) or 11, Python 3.12 64-bit, a microphone and a
+[Gemini API key](https://aistudio.google.com/apikey).
+
+```powershell
+git clone https://github.com/Rizwansaifi571/concurrent-computer-agent.git
+cd concurrent-computer-agent
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt -r requirements-bench.txt -e .
+copy .env.example .env    # then put your key after GEMINI_API_KEY=
+.venv\Scripts\python scripts\try_live.py --skydive --checklist
+```
+
+**Any app, and your own browser.** Risky steps need a spoken "confirm".
+
+```powershell
+.venv\Scripts\python scripts\try_live.py --skydive --full-access --my-browser
+```
+
+## One command
+
+```mermaid
+flowchart TD
+    A["You speak: 'open Calculator and calculate 5 times 6'"]:::voice --> B["Listen: transcript"]:::con
+    B --> Q{"A clear fixed command, with no numbers, search words, typed text or names?"}:::safe
+    Q -->|yes| L["Run it instantly: fixed steps from a local rule, no model"]:::act
+    Q -->|no| G["Gemini hears the audio and plans 1 to 6 fixed steps. It never sees the screen"]:::con
+    L --> V{"Safety checks on every step: blocked apps and sites, only digits into Calculator, only words you said are typed"}:::safe
+    G --> V
+    V -->|refused| X["Stops and says why"]:::stop
+    V -->|allowed| R["Real app: open, search, play, write, calculate, set volume"]:::act
+    R --> C["Check the result: the page changed, Calculator shows the answer"]:::act
+    R -.->|only a click step that needs it| S["Screenshot of the allowed window only; Gemini says where; target checked again"]:::con
+    E(["Emergency stop: Ctrl+Alt+X or the mouse in the top-left corner ends the session; 'stop', Escape or moving the mouse stops the task"]):::stop -.-> R
+    classDef voice fill:#1E1B4B,stroke:#8B5CF6,color:#F5F3FF
+    classDef con fill:#083344,stroke:#22D3EE,color:#ECFEFF
+    classDef safe fill:#2E1065,stroke:#8B5CF6,color:#F5F3FF
+    classDef act fill:#083344,stroke:#22D3EE,color:#ECFEFF
+    classDef stop fill:#450A0A,stroke:#F87171,color:#FEF2F2
+```
+
 ## Sequential vs concurrent
+
+Two versions share every module (speech, capture, model, checks, input) and differ only in
+order: **sequential** (one step after another) and **concurrent** (listening, looking, thinking
+and acting at the same time).
 
 <img src="assets/race.svg" width="100%" alt="Illustration, not to scale. Sequential: you speak, then the model call, then the action. Concurrent: the model call starts while you are still speaking, and the action follows the final transcript.">
 
@@ -31,6 +93,9 @@ The concurrent version starts the model call while you are still speaking; the s
 waits for the final transcript.
 
 ## Results
+
+The benchmark ran in a test window, our own Qt app with Save, Cancel, Submit, Red and Blue
+buttons, so every trial was the same. Real-app mode was tested live but not benchmarked.
 
 <img src="assets/results.svg" width="100%" alt="Real Gemini, no measurable gain: median 2316 ms sequential, 2432 ms concurrent, 150 trials. Same model delay, 294 ms faster, paired median: 3054 ms sequential, 2499 ms concurrent, 114 trials. Fast path: 353 ms, simple clicks, no model.">
 
@@ -47,42 +112,6 @@ to +361 ms). All benchmark speech was synthetic, from 3 voices.
 | 👁️ | Staying aware without wasting model calls | Watcher never calls the model; early calls need action and target |
 
 Details: [ARCHITECTURE.md](ARCHITECTURE.md#four-questions).
-
-## One command
-
-```mermaid
-flowchart TD
-    A["You speak: 'click the save button'"]:::voice --> B["Listen: partial and final transcript"]:::con
-    B --> C["Infer: Gemini gets the newest frame and the words, returns one action"]:::con
-    C --> D{"Policy check: matches your words? a control you named? 'confirm' for delete?"}:::safe
-    D -->|no| X["Refused: nothing is clicked"]:::stop
-    D -->|yes| E{"Screen changed near the target?"}:::safe
-    E -->|yes: look again, once| C
-    E -->|no| F{"Control under the pointer: right name, enabled, in the window?"}:::safe
-    F -->|no: ask again, once| C
-    F -->|yes| G["Execute: real click or typing"]:::act
-    G --> H["Verify that the screen changed"]:::act
-    S(["Emergency stop: Ctrl+Alt+X, mouse to the top-left corner, or say 'stop'"]):::stop -.->|cancels anything not yet executed| G
-    classDef voice fill:#1E1B4B,stroke:#8B5CF6,color:#F5F3FF
-    classDef con fill:#083344,stroke:#22D3EE,color:#ECFEFF
-    classDef safe fill:#2E1065,stroke:#8B5CF6,color:#F5F3FF
-    classDef act fill:#083344,stroke:#22D3EE,color:#ECFEFF
-    classDef stop fill:#450A0A,stroke:#F87171,color:#FEF2F2
-```
-
-## Quick start
-
-Windows 10 (1903+) or 11, Python 3.12 64-bit, a microphone and a
-[Gemini API key](https://aistudio.google.com/apikey).
-
-```powershell
-git clone https://github.com/Rizwansaifi571/concurrent-computer-agent.git
-cd concurrent-computer-agent
-py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt -r requirements-bench.txt -e .
-copy .env.example .env    # then put your key after GEMINI_API_KEY=
-.venv\Scripts\python scripts\try_live.py --dry-run
-```
 
 <details>
 <summary><b>Full setup</b></summary>
@@ -158,11 +187,14 @@ commands; 0 waits for each), `--hedge MS` (duplicate a slow model call after MS)
 "type hello world" ("type capital john" types "John"), "scroll up", "scroll down", corrections
 ("click the red, no, the blue button"), "stop" or "cancel", and "confirm" after a delete request.
 
-**Real-app mode.** These run locally, with no model call (checked by running `skydive.quick`
-on each one): "open YouTube", "search YouTube for lo-fi music",
-"play the first video", "pause", "open Calculator and calculate 5 times 6", "open Notepad and
-write hello world", "set the volume to 40", "close the YouTube tabs", "open Downloads", "take
-a screenshot of Notepad", "close Calculator".
+**Real-app mode.** These run locally, with no model call (checked with `skydive.quick` and
+`skydive.needs_ears`, the rules the runtime uses): "open YouTube", "play the first video",
+"pause", "set the volume to 40", "close the YouTube tabs", "open Downloads", "take a screenshot
+of Notepad", "close Calculator".
+
+`skydive.quick` also knows "search YouTube for lo-fi music", "open Calculator and calculate 5
+times 6" and "open Notepad and write hello world", but because they carry a search query,
+numbers or typed text, `skydive.needs_ears` sends them to Gemini with the audio first.
 
 These go to the Gemini planner (it hears the audio and returns 1 to 6 fixed steps), checked the
 same way: "play Kya Baat Hai on YouTube", "open YouTube and play some relaxing music", "search
