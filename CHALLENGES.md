@@ -362,3 +362,75 @@ Each entry: symptom, cause, fix, evidence. Raw data lives in `logs/` (JSONL).
 - **Fix:** none. Without a cause, changing the check would only hide it. The benchmark keeps the
   check as is; any repeat is reported as a failure with this cause noted.
 - **Evidence:** pilot-1 trial row (`code`, `obstruction`), and the repro result above.
+
+## 27. Skydive mode: real apps (branch skydive-mode)
+- **Calculator opened a second window; we acted on the old one.** Each `calc.exe` opens a new
+  window and the finder took the first "Calculator" in z-order, so the task paused ("another
+  window in front") for 20 s. Fix: windows that existed before the launch are skipped. Also, a
+  click landed while a new Calculator was still growing; fix: wait until the size is stable and
+  the centre belongs to the window. Evidence: `logs/skydive.jsonl` skydive_paused (target vs
+  foreground hwnd), then 7, +, 8 clicked with visible changes.
+- **Calculator multi-step still fails (unverified cause).** The model's 4th action had an empty
+  target (now refused: UNCLEAR_TARGET, with a test), and the display showed "(0 Minus (" after
+  clicks the model labelled 7, +, 8, so some clicks hit other buttons. Not diagnosed; the real
+  control name under each click is now logged (`control_at_point`). Stopped after 3 attempts.
+- **Google multi-step ("click the search box, type ..., press enter") not achieved.** 4 tries:
+  2 Gemini timeouts (6 s), 1 HTTP 503, 1 repeated click (prompt now says never repeat the last
+  action). The model side was mostly the API being slow on 23 Dec.
+
+## 28. Skydive round 2: noise, corrections, early start, local controls (23 Dec, synthetic speech)
+- **Noise filter works:** chatter ("I really love this song...", "Thanks for watching.") and a
+  misheard "Pies" were ignored with 0 requests. Limit: a short line that starts with a command
+  verb ("play it again") would still count; long lines (> 12 words) never do.
+- **Fused correction word.** "Search YouTube for jazz, no, lo-fi music" was heard as two parts,
+  "Search YouTube for Jazz." + "NoloFi Music": the recogniser glued "no" to the next word, so it
+  was not seen as a correction and the jazz search ran. Fix: `split_correction_start` (test).
+  After it: joined, the jazz search was cancelled before running, only lo-fi was searched.
+- **Early start wastes calls (open, 3 runs).** Partials change after being stable for 150 ms
+  ("Play the game." -> "Play the first video."), so 1-2 early calls per command were cancelled
+  (each still costs a request). Used once (hedged run). The 150 ms stability wait (test) reduced
+  but did not remove it. Not solved: stopped after 3 runs.
+- **Stale check** (area diff and control name before a click) passed every live click
+  (area diff 0.0); a stale case was not produced live, only in tests.
+
+### Skydive round 3: natural speech (23 Dec 2026)
+
+- **Exact phrases only.** Commands that were not exact local phrases went to the click model,
+  so natural speech failed. Now: instant local commands stay; anything else goes, with the audio
+  clip and the transcript, to the same Gemini model as a planner that returns 1-6 fixed steps
+  (or "not a command" / "needs login"). It never sees the screen; only a `click` step uses the
+  screenshot model, and only to choose where. Audio accepted (checked with 1 call). With the
+  Indian English test voice the recogniser wrote "Kaya Bot High" and "Notepad Android"; with the
+  audio the planner still got "Kya Baat Hai" and "write hello world".
+- **Crash on a 503 retry.** `EventLog.emit() got multiple values for keyword 'attempt'`: our trace
+  key clashed with the retry log line. Renamed (test).
+- **A pause splits a command.** "Calculate five ... multiplied by six" arrived as "Calculate 5." +
+  "multiplied by 6."; the second half was ignored and 5 was calculated. Fix: a follow-up that is
+  not a command by itself, within 2 s and before anything ran, joins the first; step 1 waits for
+  it (tests). Cost: the cut first call is wasted (1 request).
+- **Short early starts were wrong.** Partials like "Open the door." (for "Open the...") started
+  planner calls. Early start now needs 4+ words and a complete-sounding end (tests).
+- **Notepad keeps unsaved text.** After the agent closed its Notepad (no save, no discard),
+  Windows 11 Notepad reopened that text as a "Modified" tab, so the next "new" Notepad was not
+  empty. The agent now types only into one unmodified tab, and otherwise refuses and says why.
+  The earlier text stays in Notepad until the user closes that tab.
+
+### Skydive round 4: the 15-item demo checklist (23 Dec 2026)
+
+- **Notepad garbled fast typing.** One SendInput burst into Windows 11 Notepad turned "Hello world"
+  into "Hello ddddd" (after a space or comma, every letter became the last one). Found by reading
+  the agent's own tab back. 10 ms between letters still failed; 30 ms worked. Now one letter at a
+  time, 40 ms apart, every stop checked before each letter (test).
+- **Pauses split sentences (Indian voice).** "Open Notepad and type ... Hello Sky Dive",
+  "Create a folder. / named SkyDive on desktop.", "Open Calculator and / and calculate / ...".
+  Now: a sentence that ends mid-way waits for the rest, and a follow-up starting with "and" joins.
+- **Misheard words.** "Pause the song" -> "Post a song" (accepted as pause now); "Kya Baat Hai"
+  -> "Kaya bought high buy" ("buy" tripped the refusal; play commands now go to the planner,
+  which hears the audio and found the song); "125" -> "105" (not fixed: Calculator showed
+  5,040, correct for what was heard, wrong for the checklist). Recorded as results, not hidden.
+- **YouTube Music:** plays signed out. A UI Automation COMError when elements vanished mid-read
+  crashed item 2 twice; such elements are now skipped. Several Play buttons on a page: the main
+  player's button is chosen (test).
+- **"You moved the mouse" stops** in two runs: the logged cursor positions differ at each command
+  start while the agent had not moved it, so the mouse was really moved; the stop worked.
+- **Item 9** needs the GitHub username (`--github-user`); it was not given, so it was not tested.

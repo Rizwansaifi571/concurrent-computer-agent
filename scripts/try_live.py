@@ -106,6 +106,10 @@ def show(r: dict, http_requests: Optional[int]) -> None:
 
 
 async def main(a: argparse.Namespace) -> None:
+    if a.skydive:  # real apps; its own request log (bench/results/requests_skydive.jsonl)
+        from cua.skydive_run import run as skydive
+        await skydive(a, ledger.add)
+        return
     room = ledger.CAP - ledger.used()
     limit = min(a.limit, room)
     if limit < 2:
@@ -186,8 +190,23 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="run every check but send no mouse/keyboard input")
     p.add_argument("--fast-path", action="store_true", help="optional mode: simple clicks without the model")
-    p.add_argument("--limit", type=int, default=20, help="max Gemini requests this session (default 20)")
+    p.add_argument("--limit", type=int, default=60, help="max Gemini requests this session (default 60)")
     p.add_argument("--device", type=int, default=None, help="input device index (record_wav.py --list)")
+    p.add_argument("--skydive", action="store_true", help="real apps: YouTube, Google, browser, Calculator, Notepad")
+    p.add_argument("--say", action="append", default=[], help="skydive: a command instead of the microphone (repeatable)")
+    p.add_argument("--speak", action="append", default=[],
+                   help="skydive: synthetic speech through the speech recogniser instead of the microphone (repeatable)")
+    p.add_argument("--hedge", type=int, default=0, metavar="MS", help="skydive: duplicate a slow model call after MS")
+    p.add_argument("--checklist", action="store_true", help="skydive: show the 15-item demo checklist on the panel")
+    p.add_argument("--github-user", default=None, help="skydive: your GitHub username (checklist item 9)")
+    p.add_argument("--save-audio", action="store_true",
+                   help="skydive: keep each command's clip and what was heard in .skydive/audio (local only)")
+    p.add_argument("--full-access", action="store_true",
+                   help="skydive: any app or site, normal shortcuts, user folders; risky steps need a spoken 'confirm'")
+    p.add_argument("--my-browser", action="store_true",
+                   help="skydive: websites open in your default (logged-in) browser; acts only in tabs it opened")
+    p.add_argument("--voice", choices=("male", "female"), default="male", help="skydive --speak: synthetic Indian voice")
+    p.add_argument("--gap", type=float, default=0, help="skydive --say: seconds between commands (0 = wait for each)")
     try:
         asyncio.run(main(p.parse_args()))
     except KeyboardInterrupt:
