@@ -65,20 +65,26 @@ The speech models download on first use (to `%LOCALAPPDATA%\moonshine_voice`).
 .venv\Scripts\python scripts\try_live.py --fast-path   # simple clicks without the model
 ```
 
-At most 20 Gemini requests per session by default (`--limit`).
+At most 60 Gemini requests per session by default (`--limit`).
 
-**Benchmark** (moves the real mouse; do not touch the PC while it runs):
+**Benchmark** (moves the real mouse; do not touch the PC while it runs). The published results
+were run from two tags: `bench-v1` (the main benchmark and the fast path) and `controlled-v1`
+(the controlled-latency test). To reproduce them, check out the tag first; the harness refuses
+to run with uncommitted code changes.
 
 ```powershell
+git checkout bench-v1
 .venv\Scripts\python bench\probe.py --name probe-1      # 10 calls: is Gemini fast enough right now?
 .venv\Scripts\python bench\run_bench.py --name my-run   # 150 trials
 .venv\Scripts\python bench\report.py bench\results\my-run.jsonl --out bench\results\report-my-run.md
+git checkout controlled-v1
+.venv\Scripts\python bench\controlled.py --name my-controlled   # 114 trials, no Gemini calls
+git checkout master
 ```
 
-**Real-app mode ("Skydive")** is on the `skydive-mode` branch. It is not merged.
+**Real-app mode ("Skydive")** is on master (merged from the `skydive-mode` branch).
 
 ```powershell
-git checkout skydive-mode
 .venv\Scripts\python scripts\try_live.py --skydive                    # microphone
 .venv\Scripts\python scripts\try_live.py --skydive --say "open YouTube" # typed command instead of speech
 .venv\Scripts\python scripts\try_live.py --skydive --checklist         # shows the 15-item demo checklist on the panel
@@ -96,7 +102,7 @@ git-ignored `.skydive/` folder). Default limit: 60 Gemini requests per session.
 ("click the red, no, the blue button"), "stop" or "cancel", and "confirm" after a delete request.
 
 **Real-app mode.** These run locally, with no model call (checked by running `skydive.quick`
-from the `skydive-mode` branch on each one): "open YouTube", "search YouTube for lo-fi music",
+on each one): "open YouTube", "search YouTube for lo-fi music",
 "play the first video", "pause", "open Calculator and calculate 5 times 6", "open Notepad and
 write hello world", "set the volume to 40", "close the YouTube tabs", "open Downloads", "take
 a screenshot of Notepad", "close Calculator".
@@ -137,7 +143,7 @@ no `--github-user` was given.
 - Speech mistakes cause most of the remaining failures ("Flick blue", "Click Blow.", a lost
   "stop").
 - The test window is our own Qt app with five buttons, a text box and a list. Real apps are only
-  in the unmerged real-app mode, which was tested live but not benchmarked.
+  in the real-app mode, which was tested live but not benchmarked.
 - Some causes are still unknown: two "window obstructed" refusals, and one Blue click during a
   cancelled command (CHALLENGES.md #16, #19, #26).
 

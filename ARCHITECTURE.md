@@ -115,7 +115,8 @@ An action that was already done is not undone.
 
 ## The real-app planner never sees the screen
 
-This applies to the real-app mode (branch `skydive-mode`, `src/cua/skydive_run.py`).
+This applies to the real-app mode (`src/cua/skydive_run.py`, merged into master from the
+`skydive-mode` branch).
 
 - The planner (`IntentCall`) gets only the user's audio clip and the transcript. Its prompt says
   "You never see the screen". It returns 1 to 6 steps from a fixed list (open app, search, play,
@@ -157,8 +158,11 @@ spoken words, and the target must be a control the user named. The on-screen inj
   results in the local log). Later commits turned them into local steps instead: `calculate` types
   the expression and reads the display back (logged "Calculator shows 6,000" for 125 x 48), and
   "search Google for ..." opens the search page. Early calls on changing partials still wasted
-  requests (CHALLENGES.md #27, #28 on `skydive-mode`).
+  requests (CHALLENGES.md #27, #28).
 - `logs/` is kept locally and is not in the repository; committed proof is in `bench/results/`
   and `tests/`.
+
+The benchmarks were run from the tags `bench-v1` (main benchmark, fast path) and `controlled-v1`
+(controlled-latency test); master has changed since, so reproduce them from those tags.
 
 See [README.md](README.md), [BENCHMARKS.md](BENCHMARKS.md) and [CHALLENGES.md](CHALLENGES.md).
