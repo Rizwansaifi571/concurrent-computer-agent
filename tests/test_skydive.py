@@ -866,3 +866,14 @@ def test_r7_13_youtube_renames_the_player_button_after_a_press():
     from cua.skydive import player_button
     assert player_button(["Play", "Play keyboard shortcut k", "Pause"]) == "Play keyboard shortcut k"
     assert player_button(["Pause keyboard shortcut k"]).startswith("Pause")
+
+
+def test_panel_hidden_from_capture_unless_record():
+    import subprocess, sys
+    from pathlib import Path
+    from cua.skydive_run import panel_affinity
+    assert panel_affinity(False) == 0x11  # WDA_EXCLUDEFROMCAPTURE (default)
+    assert panel_affinity(True) == 0x0    # WDA_NONE: visible to screen recorders
+    script = Path(__file__).resolve().parents[1] / "scripts" / "try_live.py"
+    out = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True, timeout=120).stdout
+    assert "--record" in out

@@ -509,11 +509,18 @@ def start_apps() -> list[tuple[str, str]]:
 
 # ---------- panel ----------
 
+def panel_affinity(record: bool) -> int:
+    """Display affinity for the panel: WDA_EXCLUDEFROMCAPTURE, or WDA_NONE when recording a demo."""
+    return 0x0 if record else 0x11
+
+
 class Panel:
     """Always-on-top status panel: never takes focus, clicks pass through it, and it is excluded
-    from screen capture, so it is never in a screenshot sent to the model."""
+    from screen capture, so it is never in a screenshot sent to the model. With record=True
+    (--record) it stays visible to screen recorders, and so can also appear in those screenshots."""
 
-    def __init__(self, checklist: bool = False):
+    def __init__(self, checklist: bool = False, record: bool = False):
+        self.record = record
         self.q: queue.Queue = queue.Queue()
         self.state = {"heard": "", "said": "", "state": "starting", "action": "", "time": "", "mode": "", "requests": "",
                       "items": [""] * len(skydive.CHECKLIST) if checklist else None}
@@ -542,7 +549,8 @@ class Panel:
         # NOACTIVATE | TRANSPARENT (click-through) | LAYERED | TOOLWINDOW (no taskbar) | TOPMOST
         user32.SetWindowLongW(self.hwnd, -20, ex | 0x08000000 | 0x20 | 0x80000 | 0x80 | 0x8)
         root.attributes("-alpha", 0.9)
-        self.excluded = bool(user32.SetWindowDisplayAffinity(self.hwnd, 0x11))  # WDA_EXCLUDEFROMCAPTURE
+        ok = user32.SetWindowDisplayAffinity(self.hwnd, panel_affinity(self.record))
+        self.excluded = bool(ok) and not self.record
         self._ready.set()
 
         def poll():
@@ -2040,7 +2048,7 @@ async def run(a, ledger_add) -> None:
     agent = Agent(s, log)
     agent.listener.set_keyterms(skydive.SPEECH_KEYTERMS)
     agent.planner.cfg = agent.planner.cfg.model_copy(update={"system_instruction": SKY_SYSTEM})
-    panel = Panel(checklist=getattr(a, "checklist", False))
+    panel = Panel(checklist=getattr(a, "checklist", False), record=getattr(a, "record", False))
     log.emit("skydive_panel", excluded_from_capture=panel.excluded)
     sky = None
     try:

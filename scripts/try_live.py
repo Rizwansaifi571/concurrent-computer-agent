@@ -205,6 +205,8 @@ if __name__ == "__main__":
                    help="skydive: any app or site, normal shortcuts, user folders; risky steps need a spoken 'confirm'")
     p.add_argument("--my-browser", action="store_true",
                    help="skydive: websites open in your default (logged-in) browser; acts only in tabs it opened")
+    p.add_argument("--record", action="store_true",
+                   help="skydive: keep the panel visible to screen recorders (it can then appear in model screenshots)")
     p.add_argument("--voice", choices=("male", "female"), default="male", help="skydive --speak: synthetic Indian voice")
     p.add_argument("--gap", type=float, default=0, help="skydive --say: seconds between commands (0 = wait for each)")
     try:

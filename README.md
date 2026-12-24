@@ -93,7 +93,8 @@ git checkout master
 Options: `--full-access` (any app or site, normal shortcuts, user folders; risky steps need a
 spoken "confirm"), `--my-browser` (websites open in your default, logged-in browser; it acts only
 in windows it opened), `--save-audio` (keeps each command's clip on this PC only, in the
-git-ignored `.skydive/` folder). Default limit: 60 Gemini requests per session.
+git-ignored `.skydive/` folder), `--record` (the panel stays visible to screen recorders, so
+it can also appear in screenshots sent to the model). Default limit: 60 Gemini requests per session.
 
 ## Voice commands
 
