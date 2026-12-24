@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" width="800" height="360" role="img" aria-labelledby="t d">
+  <title id="t">Voice-driven computer-use agent</title>
+  <desc id="d">A voice wave feeds four loops that run at once, Observe, Listen, Infer and Execute, which end in a cursor clicking a Save button.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1020"/>
+      <stop offset="1" stop-color="#111833"/>
+    </linearGradient>
+    <radialGradient id="glowV" cx="0.15" cy="0.1" r="0.6">
+      <stop offset="0" stop-color="#8B5CF6" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowC" cx="0.9" cy="0.95" r="0.6">
+      <stop offset="0" stop-color="#22D3EE" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="1" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <linearGradient id="btn" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8B5CF6"/>
+      <stop offset="1" stop-color="#6D28D9"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <style>
+    text { font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #E5E7EB; }
+    .title { font-size: 40px; font-weight: 700; fill: #FFFFFF; }
+    .sub { font-size: 22px; fill: #CBD5E1; }
+    .lbl { font-size: 22px; font-weight: 600; text-anchor: middle; }
+    .cap { font-size: 20px; fill: #CBD5E1; text-anchor: middle; }
+    .bar { transform-box: fill-box; transform-origin: center; animation: wave 1.8s ease-in-out infinite alternate; }
+    .loop { animation: pulse 4s ease-in-out infinite; }
+    .dot { transform-box: fill-box; transform-origin: center; animation: dot 4s ease-in-out infinite; }
+    .flow { stroke-dasharray: 6 8; animation: flow 2.4s linear infinite; }
+    .cursor { animation: cursor 6s ease-in-out infinite; }
+    .ripple { transform-box: fill-box; transform-origin: center; opacity: 0; animation: ripple 6s ease-out infinite; }
+    @keyframes wave { from { transform: scaleY(0.45); } to { transform: scaleY(1); } }
+    @keyframes pulse { 0%, 100% { stroke-opacity: 0.45; } 50% { stroke-opacity: 1; } }
+    @keyframes dot { 0%, 100% { transform: scale(0.7); opacity: 0.6; } 50% { transform: scale(1.15); opacity: 1; } }
+    @keyframes flow { to { stroke-dashoffset: -28; } }
+    @keyframes cursor {
+      0% { transform: translate(46px, 56px); }
+      35%, 62% { transform: translate(0, 0); }
+      44% { transform: translate(1px, 2px) scale(0.94); }
+      100% { transform: translate(46px, 56px); }
+    }
+    @keyframes ripple { 0%, 40% { opacity: 0; transform: scale(0.3); } 46% { opacity: 0.55; } 66%, 100% { opacity: 0; transform: scale(1.6); } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+  </style>
+
+  <rect width="800" height="360" rx="24" fill="url(#bg)"/>
+  <rect width="800" height="360" rx="24" fill="url(#glowV)"/>
+  <rect width="800" height="360" rx="24" fill="url(#glowC)"/>
+
+  <text class="title" x="40" y="72">Voice-driven computer-use agent</text>
+  <text class="sub" x="40" y="112">Speak a command. It looks, checks, then clicks or types on Windows.</text>
+
+  <!-- voice wave -->
+  <g fill="url(#wave)">
+    <rect class="bar" x="40"  y="215" width="9" height="30"  rx="4.5" style="animation-delay:0s"/>
+    <rect class="bar" x="56"  y="200" width="9" height="60"  rx="4.5" style="animation-delay:-0.2s"/>
+    <rect class="bar" x="72"  y="185" width="9" height="90"  rx="4.5" style="animation-delay:-0.4s"/>
+    <rect class="bar" x="88"  y="170" width="9" height="120" rx="4.5" style="animation-delay:-0.6s"/>
+    <rect class="bar" x="104" y="190" width="9" height="80"  rx="4.5" style="animation-delay:-0.8s"/>
+    <rect class="bar" x="120" y="175" width="9" height="110" rx="4.5" style="animation-delay:-1.0s"/>
+    <rect class="bar" x="136" y="195" width="9" height="70"  rx="4.5" style="animation-delay:-1.2s"/>
+    <rect class="bar" x="152" y="205" width="9" height="50"  rx="4.5" style="animation-delay:-1.4s"/>
+    <rect class="bar" x="168" y="217" width="9" height="26"  rx="4.5" style="animation-delay:-1.6s"/>
+  </g>
+  <text class="cap" x="108" y="322">Voice</text>
+
+  <!-- arrows -->
+  <g stroke="#8B5CF6" stroke-width="3" fill="none" stroke-linecap="round">
+    <path class="flow" d="M194 230 H232"/>
+    <path d="M226 223 L234 230 L226 237"/>
+    <path class="flow" d="M542 230 H582"/>
+    <path d="M576 223 L584 230 L576 237"/>
+  </g>
+
+  <!-- four loops -->
+  <g filter="url(#glow)" fill="#0E1730" stroke="#22D3EE" stroke-width="2.5">
+    <rect class="loop" x="250" y="160" width="134" height="60" rx="14" style="animation-delay:0s"/>
+    <rect class="loop" x="396" y="160" width="134" height="60" rx="14" style="animation-delay:-1s"/>
+    <rect class="loop" x="250" y="236" width="134" height="60" rx="14" style="animation-delay:-3s"/>
+    <rect class="loop" x="396" y="236" width="134" height="60" rx="14" style="animation-delay:-2s"/>
+  </g>
+  <g fill="#22D3EE">
+    <circle class="dot" cx="268" cy="190" r="6" style="animation-delay:0s"/>
+    <circle class="dot" cx="414" cy="190" r="6" style="animation-delay:-1s"/>
+    <circle class="dot" cx="268" cy="266" r="6" style="animation-delay:-3s"/>
+    <circle class="dot" cx="414" cy="266" r="6" style="animation-delay:-2s"/>
+  </g>
+  <text class="lbl" x="327" y="198">Observe</text>
+  <text class="lbl" x="473" y="198">Listen</text>
+  <text class="lbl" x="327" y="274">Infer</text>
+  <text class="lbl" x="473" y="274">Execute</text>
+  <text class="cap" x="390" y="322">Four loops at once</text>
+
+  <!-- button and cursor -->
+  <rect x="600" y="204" width="156" height="54" rx="14" fill="url(#btn)" filter="url(#glow)"/>
+  <text class="lbl" x="664" y="239" style="fill:#FFFFFF">Save</text>
+  <circle class="ripple" cx="724" cy="244" r="22" fill="none" stroke="#22D3EE" stroke-width="3"/>
+  <g transform="translate(724 244)">
+    <g class="cursor">
+      <path d="M0 0 L0 30 L8 23 L14 36 L19.5 33.5 L13.5 21 L24 21 Z" fill="#FFFFFF" stroke="#0B1020" stroke-width="2" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <text class="cap" x="678" y="322">Real click</text>
+</svg>

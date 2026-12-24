@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 430" width="800" height="430" role="img" aria-labelledby="t d">
+  <title id="t">When does the model call start? Illustration, not to scale</title>
+  <desc id="d">Two timelines. Sequential: you speak, then the model call, then the action, one after another. Concurrent: the model call starts while you are still speaking, and the action follows the final transcript. Idea only: with real Gemini, answer times varied too much to show a gain.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1020"/>
+      <stop offset="1" stop-color="#111833"/>
+    </linearGradient>
+    <radialGradient id="glowV" cx="0.85" cy="0.05" r="0.6">
+      <stop offset="0" stop-color="#8B5CF6" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FBBF24"/>
+      <stop offset="1" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#67E8F9"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-50%" width="140%" height="200%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="reveal">
+      <rect class="wipe" x="40" y="140" width="720" height="240"/>
+    </clipPath>
+  </defs>
+  <style>
+    text { font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #E5E7EB; }
+    .title { font-size: 30px; font-weight: 700; fill: #FFFFFF; }
+    .note { font-size: 20px; fill: #C4B5FD; }
+    .lane { font-size: 24px; font-weight: 700; }
+    .in { font-size: 20px; font-weight: 600; text-anchor: middle; }
+    .dark { fill: #0B1020; }
+    .foot { font-size: 20px; fill: #CBD5E1; }
+    .wipe { transform-box: fill-box; transform-origin: left center; animation: wipe 11s linear infinite; }
+    .head { animation: head 11s linear infinite; }
+    @keyframes wipe { 0% { transform: scaleX(0); } 75%, 100% { transform: scaleX(1); } }
+    @keyframes head { 0% { transform: translateX(0); opacity: 1; } 75% { transform: translateX(720px); opacity: 1; } 85%, 100% { transform: translateX(720px); opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } .head { display: none; } }
+  </style>
+
+  <rect width="800" height="430" rx="24" fill="url(#bg)"/>
+  <rect width="800" height="430" rx="24" fill="url(#glowV)"/>
+
+  <text class="title" x="40" y="56">When does the model call start?</text>
+  <text class="note" x="40" y="90">Illustration, not to scale</text>
+
+  <text class="lane" x="40" y="138" style="fill:#F59E0B">Sequential</text>
+  <text class="lane" x="40" y="258" style="fill:#22D3EE">Concurrent</text>
+
+  <g clip-path="url(#reveal)">
+    <!-- sequential: one step after another -->
+    <rect x="40" y="152" width="220" height="44" rx="10" fill="#FFFFFF" fill-opacity="0.1" stroke="#94A3B8" stroke-width="1.5"/>
+    <text class="in" x="150" y="181">You speak</text>
+    <rect x="276" y="152" width="324" height="44" rx="10" fill="url(#amber)" filter="url(#glow)"/>
+    <text class="in dark" x="438" y="181">Model call</text>
+    <rect x="612" y="152" width="100" height="44" rx="10" fill="#FCD34D"/>
+    <text class="in dark" x="662" y="181">Act</text>
+
+    <!-- concurrent: model call starts during speech -->
+    <rect x="40" y="272" width="220" height="44" rx="10" fill="#FFFFFF" fill-opacity="0.1" stroke="#94A3B8" stroke-width="1.5"/>
+    <text class="in" x="150" y="301">You speak</text>
+    <rect x="496" y="272" width="100" height="44" rx="10" fill="#A5F3FC"/>
+    <text class="in dark" x="546" y="301">Act</text>
+    <rect x="150" y="326" width="334" height="44" rx="10" fill="url(#cyan)" filter="url(#glow)"/>
+    <text class="in dark" x="317" y="355">Model call starts early</text>
+  </g>
+
+  <line class="head" x1="40" y1="146" x2="40" y2="376" stroke="#8B5CF6" stroke-width="3" stroke-linecap="round" opacity="0"/>
+
+  <text class="foot" x="40" y="408">Idea only. With real Gemini, answer times varied too much to show a gain.</text>
+</svg>

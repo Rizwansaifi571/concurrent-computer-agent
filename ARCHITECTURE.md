@@ -9,6 +9,10 @@ Two versions of one agent. They share every module and differ only in **when** t
 
 Shared steps live in `src/cua/pipeline.py`: take a frame, ask the model, check, act.
 
+<img src="assets/race.svg" width="100%" alt="Illustration, not to scale. Sequential: you speak, then the model call, then the action. Concurrent: the model call starts while you are still speaking, and the action follows the final transcript.">
+
+Colours: sequential amber, concurrent cyan.
+
 ## The four loops
 
 ```mermaid
@@ -29,6 +33,12 @@ flowchart LR
         I -- answer --> E
         O -- latest frame --> E
     end
+    classDef seq fill:#451A03,stroke:#F59E0B,color:#FFFBEB
+    classDef con fill:#083344,stroke:#22D3EE,color:#ECFEFF
+    class s1,s2,s3,s4,s5,s6 seq
+    class O,L,I,E con
+    style SEQ fill:none,stroke:#F59E0B,color:#F59E0B
+    style CON fill:none,stroke:#22D3EE,color:#22D3EE
 ```
 
 | Loop | Code | What it does |

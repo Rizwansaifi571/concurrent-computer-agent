@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500" role="img" aria-labelledby="t d">
+  <title id="t">Results</title>
+  <desc id="d">Real Gemini, no measurable gain: median end of speech to action 2316 ms sequential and 2432 ms concurrent, 150 trials, paired median 35 ms, 95% interval -501 to +361 ms. Same model delay, 294 ms faster, paired median: 3054 ms sequential and 2499 ms concurrent, 114 trials, 95% interval 62 to 535 ms. Fast path: 353 ms, simple clicks, no model, 19 of 21 correct.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1020"/>
+      <stop offset="1" stop-color="#111833"/>
+    </linearGradient>
+    <radialGradient id="glowV" cx="0.5" cy="1" r="0.7">
+      <stop offset="0" stop-color="#8B5CF6" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#B45309"/>
+      <stop offset="1" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0E7490"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <filter id="glow" x="-10%" y="-60%" width="120%" height="220%">
+      <feGaussianBlur stdDeviation="4" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <style>
+    text { font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #E5E7EB; }
+    .h1 { font-size: 26px; font-weight: 700; fill: #FFFFFF; }
+    .h2 { font-size: 22px; font-weight: 600; fill: #C4B5FD; }
+    .sm { font-size: 19px; fill: #94A3B8; }
+    .name { font-size: 22px; font-weight: 600; }
+    .val { font-size: 24px; font-weight: 700; fill: #FFFFFF; text-anchor: end; }
+    .foot { font-size: 20px; fill: #CBD5E1; }
+    .big { font-size: 28px; font-weight: 700; fill: #FFFFFF; }
+    .grow { transform-box: fill-box; transform-origin: left center; animation: grow 12s ease-in-out infinite; }
+    @keyframes grow { 0% { transform: scaleX(0); } 18%, 88% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+  </style>
+
+  <rect width="800" height="500" rx="24" fill="url(#bg)"/>
+  <rect width="800" height="500" rx="24" fill="url(#glowV)"/>
+
+  <!-- panel 1: real Gemini (scale: 322 px = 3100 ms) -->
+  <rect x="20" y="20" width="370" height="340" rx="20" fill="#FFFFFF" fill-opacity="0.04" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <text class="h1" x="44" y="66">Real Gemini:</text>
+  <text class="h2" x="44" y="98">no measurable gain</text>
+  <text class="sm" x="44" y="128">bench-v1 · 150 trials · median</text>
+  <text class="name" x="44" y="178" style="fill:#F59E0B">Sequential</text>
+  <text class="val" x="366" y="178">2316 ms</text>
+  <rect class="grow" x="44" y="190" width="240.6" height="26" rx="8" fill="url(#amber)" filter="url(#glow)"/>
+  <text class="name" x="44" y="252" style="fill:#22D3EE">Concurrent</text>
+  <text class="val" x="366" y="252">2432 ms</text>
+  <rect class="grow" x="44" y="264" width="252.6" height="26" rx="8" fill="url(#cyan)" filter="url(#glow)" style="animation-delay:0.3s"/>
+  <text class="foot" x="44" y="334">Paired: 35 ms, 95% −501 to +361</text>
+
+  <!-- panel 2: same model delay (same scale) -->
+  <rect x="410" y="20" width="370" height="340" rx="20" fill="#FFFFFF" fill-opacity="0.04" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <text class="h1" x="434" y="66">Same model delay:</text>
+  <text class="h2" x="434" y="98">294 ms faster, paired median</text>
+  <text class="sm" x="434" y="128">stand-in model · 114 trials · median</text>
+  <text class="name" x="434" y="178" style="fill:#F59E0B">Sequential</text>
+  <text class="val" x="756" y="178">3054 ms</text>
+  <rect class="grow" x="434" y="190" width="317.2" height="26" rx="8" fill="url(#amber)" filter="url(#glow)"/>
+  <text class="name" x="434" y="252" style="fill:#22D3EE">Concurrent</text>
+  <text class="val" x="756" y="252">2499 ms</text>
+  <rect class="grow" x="434" y="264" width="259.6" height="26" rx="8" fill="url(#cyan)" filter="url(#glow)" style="animation-delay:0.3s"/>
+  <text class="foot" x="434" y="334">Paired: 294 ms, 95% 62 to 535</text>
+
+  <!-- fast path card -->
+  <rect x="20" y="380" width="760" height="100" rx="20" fill="#8B5CF6" fill-opacity="0.1" stroke="#8B5CF6" stroke-opacity="0.7" stroke-width="1.5"/>
+  <text class="big" x="44" y="424">Fast path: 353 ms, simple clicks, no model</text>
+  <text class="foot" x="44" y="458">Optional mode. 19 of 21 correct. Not comparable with the panels above.</text>
+</svg>
