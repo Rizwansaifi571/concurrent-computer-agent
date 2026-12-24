@@ -205,11 +205,12 @@ concurrent orchestration itself save time? It is not a second main result.
 - **What it cannot show**: model accuracy (the stand-in is always right), or real Gemini time
   variation within a trial. Success rates here are not comparable with bench-v1's.
 - **Check of our own delay** (added after the after-the-fact analysis below, before the run):
-  each trial records the drawn delay (`standin_delay_ms`) and the measured model time (`G_ms`,
-  timed by `pipeline.act` like a real call), and each call records both (`standin_calls`:
-  `delay_ms`, `total_ms`). For each version, measured minus drawn shows how much our own code
-  (event loop, threads) adds around an answer that is ready on time. A larger value in the
-  concurrent version would point at our code. It says nothing about Gemini or the network.
+  each trial records the drawn delay (`standin_delay_ms`) and the model time (`G_ms`), and each
+  call records both (`standin_calls`: `delay_ms`, `total_ms`). For each version, measured minus
+  drawn was meant to show how much our own code adds around an answer that is ready on time. It
+  says nothing about Gemini or the network. *Corrected after the run:* `G_ms` is not timed by
+  `pipeline.act`; act copies the planner's own `total_ms`, which for the stand-in is its own timer.
+  That timer can only catch a late event loop at the deadline (see Results, section 2).
 - **Run rules**: one run. Keep every trial. Never resume after an emergency stop; resume once
   after a crash.
 
@@ -247,6 +248,8 @@ concurrent orchestration itself save time? It is not a second main result.
   after-the-fact analysis below); its CPU use was higher (median trial 64% against 52% of one
   core); 10 of its 55 early calls were wasted (estimated 4,400 input tokens); 110 requests
   against 104.
+- Gemini's answer time decided most of each command's time: median G by type of command was 1.1
+  to 5.0 s, against tens of milliseconds for capture, checks and input.
 - **Derived, not measured (same-call analysis):** where an early call was used, starting it after
   the final transcript instead would have cost a median of 426 ms more (24 trials).
 
@@ -279,11 +282,25 @@ the seed), so answers in this test were slower than a typical bench-v1 call.
   294 ms, 95% interval 62 to 535 ms (54 pairs). The interval does not include zero.
 - Same-call analysis (derived): median saving 357 ms where an early call was used (22 trials).
   Early calls: 41 started in 57 trials (38 trials had one); 28 used (28 of 38, 74%); 6 wasted.
-- **Our own code adds almost no delay** (the check written before the run): measured G minus the
-  drawn delay, per call, median 0.0 ms in both versions; P90 0.0 ms (sequential, 78 calls) and
-  0.8 ms (concurrent, 63 calls); maximum 0.7 and 7.7 ms. So the event loop resumed a ready answer
-  on time in both versions. This test did not read a real network socket, so it does not rule out
-  a slower read of Gemini's stream in bench-v1.
+- **What the timestamps show (narrower than planned).** The stand-in's own timer can only catch a
+  late event loop at its deadline: it yields to the loop for its last 16-20 ms, and lateness
+  before that is absorbed. At the deadline it finished a median of 0.0 ms late in both versions
+  (P90 0.0 and 0.8 ms, maximum 0.7 and 7.7 ms; 78 sequential and 63 concurrent finished calls).
+  An independent timestamp, `t_plan_ns`, taken by `pipeline.act` when it continues with the
+  answer, came a median of 0.16 ms after the stand-in finished in both versions (P90 0.18 and
+  0.30 ms, maximum 0.34 and 3.7 ms; 57 trials each). So a ready answer was handed on at once in
+  both versions. Neither timestamp covers reading a real network stream, so this does not show
+  whether our code slowed Gemini's answers in bench-v1.
+- **After-the-fact split** (chosen after seeing the results; sequential minus concurrent, both
+  correct, bootstrap over whole cases):
+  - corrections: median 2541 ms, 95% interval 47 to 3604 ms (12 pairs, 4 cases);
+  - all other commands: median 293 ms, 95% interval 45 to 511 ms (42 pairs, 15 cases);
+  - trials where the concurrent version used an early call: median 407 ms, 95% interval 92 to
+    540 ms (28 pairs, 11 cases; none of them corrections).
+  - Slower drawn delays make the correction gain bigger. After a split correction the sequential
+    version plans the joined text again and waits a second delay. With drawn delays of 0.9 to
+    1.8 s the correction gains were -46 to +294 ms; with 3.7 to 5.6 s they were 1775 to 4230 ms
+    (correlation 0.99, 12 pairs). Half of the correction pairs drew delays over 4.6 s.
 - By type: click 19/21 both; type 12/12 sequential, 11/12 concurrent; scroll 6/6 both; moved 6/6
   both; correction 12/12 both.
 - Failures: "Flick blue" and "Click Blow." (4 trials, both versions, the same audio as bench-v1).
@@ -341,5 +358,6 @@ What the data shows:
   Automation names every 250 ms), and their CPU use was higher (median trial 64% against 52% of
   one core). Whether this delays the event loop that reads Gemini's answer was not tested.
 
-**The cause is unclear.** The controlled test can show whether our own code adds delay, by comparing the measured G with the drawn delay in each version. It cannot test Gemini or the network. Its result: a median of 0.0 ms in both
-versions (Results, section 2), so our own code around a ready answer does not explain it.
+**The cause is unclear.** The controlled test could only check that a ready answer was handed on
+at once in both versions, and it was (Results, section 2). It cannot test Gemini, the network or
+a real network read.

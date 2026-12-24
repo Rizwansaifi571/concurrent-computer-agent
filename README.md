@@ -15,10 +15,7 @@ The project was built with help from Claude Code.
 
 ## Results
 
-Benchmark `bench-v1`: 25 commands x 2 versions x 3 voices = 150 trials, against our own test
-window. Same model (`gemini-3.5-flash-lite`) and same speech model for both.
-**All benchmark speech is synthetic** (3 Kokoro voices). Real voices, accents and background
-noise were not measured.
+Benchmark `bench-v1`, 150 trials:
 
 | | Sequential | Concurrent |
 |---|---|---|
@@ -27,50 +24,18 @@ noise were not measured.
 | Median, end of speech to action done | 2316 ms | 2432 ms |
 | P90 | 5697 ms | 5426 ms |
 
-**Main result: no measurable end-to-end gain.** Paired by command and voice, sequential minus
-concurrent is a median of 35 ms, and the 95% interval is -501 to +361 ms. That range includes zero.
-
-Why: the model's answer time decides almost everything. The median model time was 1.1 to 5.0
-seconds, depending on the type of command. Our own capture, checks and input take tens of
-milliseconds. The concurrent version does start its model call early: where that early call was
-used, it saved a median of 426 ms (24 trials, derived from the measured times, not measured
-directly). That is smaller than how much Gemini's answer time varies from call to call. In this
-run the concurrent version's model-call medians were also higher, for early and fresh calls alike:
-2456 ms (early calls used, n=27) and 2360 ms (fresh calls, n=33) against 1424 ms (sequential,
-n=60), almost all of it before the first token. Paired with the same command and voice, the
-median difference was +416 ms for early calls (95% interval -66 to +1888 ms, n=25) and +100 ms
-for fresh calls (-142 to +1210 ms, n=28). Both intervals include zero, so this may be chance. The
-cause is not known (after-the-fact analysis in BENCHMARKS.md). The controlled test can show whether our own code adds delay, by comparing the measured G with
-the drawn delay in each version (it found almost none, see below). It cannot test Gemini or the
-network.
-
-The one wrong action in each version was the same command, "click submit, actually stop". The
-speech recogniser heard "Click Submit" (concurrent) and "Click Submit, Actually stung."
-(sequential). The stop word was lost, so Submit was clicked.
-
-Of the failures, 5 sequential and 4 concurrent were Gemini or network errors (time-outs, a 503,
-a daily quota stop, a network error, one invalid answer). They count as failures for that
-version. See [BENCHMARKS.md](BENCHMARKS.md) and `bench/results/report-bench-v1.md`.
-
-**Simple-click fast path (optional mode, reported separately).** A spoken click that names exactly
-one visible, enabled button is clicked without asking the model. It still goes through all
-the same checks, and it is never used for destructive buttons. Concurrent version, 7 click
-commands x 3 voices = 21 trials: 19 correct, 0 wrong, median 353 ms, P90 422 ms. The 2
-failures were "click blue" misheard as "Flick blue" and "Click Blow."
-(`bench/results/report-bench-v1-fastpath.md`)
-
-**Controlled-latency test** (added after bench-v1; the model replaced by a stand-in with
-bench-v1's answer times, the same delay for both versions; 114 trials, no Gemini calls). With
-equal model delays the concurrent version was faster: median 2499 against 3054 ms, paired
-difference 294 ms (95% interval 62 to 535 ms). Our own code added a median of 0.0 ms around a
-ready answer in both versions (maximum 7.7 ms), so it does not explain bench-v1's higher
-concurrent G medians; a slower read of a real network stream was not tested. This test does not
-measure Gemini, the network or accuracy (`bench/results/report-controlled-v1.md`).
-
-Notes on the run: it stopped at trial 135 of 150 on Gemini's daily quota. It resumed about 7.5
-hours later with a different API key (same code, model and settings). The first resume
-attempt was refused by the harness, because a results commit had changed the commit it
-checks. The hedged-request mode was not run.
+The main result is no measurable end-to-end gain: the paired median difference was 35 ms (95%
+interval -501 to +361 ms), with synthetic speech from 3 voices. Gemini's answer time (medians of 1.1
+to 5.0 s by type of command) decided most of each command's time, and it varied more than an early
+start can save. The one wrong action in each version was "click submit, actually stop", where the
+speech recogniser lost the word "stop". In a controlled test added afterwards, a stand-in replaced
+the model and gave both versions the same delay; there the concurrent version was faster, with a
+paired median of 294 ms (95% interval 62 to 535 ms, 114 trials). Without the correction commands,
+whose gain grew with the stand-in's delay, it was 293 ms (45 to 511 ms). The controlled test does
+not measure Gemini, the network or accuracy. The optional fast path, which skips the model for
+simple clicks, was correct in 19 of 21 trials with a median of 353 ms. Details, every failure and
+the run's disclosures (a quota stop at trial 135, a resume with a different API key, hedge not
+run) are in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Setup on a fresh Windows PC
 
