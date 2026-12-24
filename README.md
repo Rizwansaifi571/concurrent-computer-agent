@@ -35,11 +35,13 @@ seconds, depending on the type of command. Our own capture, checks and input tak
 milliseconds. The concurrent version does start its model call early: where that early call was
 used, it saved a median of 426 ms (24 trials, derived from the measured times, not measured
 directly). That is smaller than how much Gemini's answer time varies from call to call. In this
-run every concurrent model call was also slower, not only the early ones: median 2456 ms (early
-calls used, n=27) and 2360 ms (fresh calls, n=33) against 1424 ms (sequential, n=60), almost all
-of it in the time to the first token. The cause is not known (after-the-fact analysis in
-BENCHMARKS.md). The controlled test gives both versions equal model delays, so it cannot explain
-this.
+run the concurrent version's model-call medians were also higher, for early and fresh calls alike:
+2456 ms (early calls used, n=27) and 2360 ms (fresh calls, n=33) against 1424 ms (sequential,
+n=60), almost all of it before the first token. Paired with the same command and voice, the
+median difference was +416 ms for early calls (95% interval -66 to +1888 ms, n=25) and +100 ms
+for fresh calls (-142 to +1210 ms, n=28). Both intervals include zero, so this may be chance. The
+cause is not known (after-the-fact analysis in BENCHMARKS.md). The controlled test can show whether our own code adds delay, by comparing the measured G with
+the drawn delay in each version. It cannot test Gemini or the network.
 
 The one wrong action in each version was the same command, "click submit, actually stop". The
 speech recogniser heard "Click Submit" (concurrent) and "Click Submit, Actually stung."
@@ -133,12 +135,9 @@ Wikipedia for black holes", "open YouTube, search for jazz and play the first vi
 subscribe button", "scroll down".
 
 Demo checklist (one run, synthetic voice, not a benchmark): in the local log of run
-`skydive-20261223-165851` (23 Dec, 11:28-11:30 UTC), 14 of the 15 items ended DONE by the agent's
-own checks, and the 15th, "Stop all ongoing agent actions", was heard as a stop. Two caveats: "Open
-GitHub and navigate to my repositories" only opened GitHub (no `--github-user` was given), and the
-Desktop folder already existed. The log does not record the voice; the commit for that round
-(`ef77554` on `skydive-mode`) says it used the synthetic voices. 6 Gemini requests
-(`bench/results/requests_skydive.jsonl` on that branch).
+`skydive-20261223-165851`, 14 of the 15 items ended DONE by the agent's own checks, and the 15th,
+"Stop all ongoing agent actions", was heard as a stop. The GitHub item only opened GitHub, because
+no `--github-user` was given.
 
 ## Safety
 
