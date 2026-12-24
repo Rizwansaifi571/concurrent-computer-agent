@@ -173,6 +173,40 @@ Rules written down before the run, at the frozen tag `bench-v1`:
   receives is stored too (E2E_ui). Percentiles are nearest-rank; a failed trial counts as
   infinitely slow.
 
+### Controlled-latency test (added after bench-v1)
+
+Added **after** seeing that bench-v1 showed no clear end-to-end speed gain for the concurrent
+version, and written here before it was run. Its results are published whichever way they go.
+It asks one question: with the model's answer time held equal for both versions, does the
+concurrent orchestration itself save time? It is not a second main result.
+
+- **Script**: `bench/controlled.py` → `bench/results/controlled-v1.jsonl`. No Gemini calls; the
+  request ledger is not touched. Same commit rule as bench-v1: refuses to start with uncommitted
+  code changes.
+- **Only the model is replaced** by a stand-in. Speech (the same replayed audio files), screen
+  capture, every check (policy, transcript-vs-action checks, ROI diff, name check under the
+  point, re-infer once on a moved target) and the real mouse and keyboard input stay as in
+  bench-v1, through the same harness (`run_bench.Bench`).
+- **Delays**: the stand-in waits a time drawn from the successful first-call Gemini times in
+  bench-v1 (an answer came back, no 503 retry, not re-inferred; both versions and all cases
+  pooled: 120 calls, median 1673 ms), with a fixed seed (20261226). One draw per (case, repeat):
+  both versions of a pair, and every call inside a trial (speculative, final, re-infer), get the
+  same delay.
+- **Answer**: after the delay the stand-in returns the case's correct action, aimed at the
+  button's position at the moment **its** frame was captured (from the test app's own "moved"
+  events). In a moved-button case an answer based on a frame from before the move points at the
+  old place, so stale handling is tested as in bench-v1. The stand-in ignores the transcript, so a
+  misheard transcript still gets the correct action and the real checks decide (for example
+  "Click Blow" is rejected as TARGET_MISMATCH). It is cancellable like a real call.
+- **Cases**: click, type, scroll, moved and correction (19 cases) x 3 voices x both versions =
+  114 trials. Case order and which version goes first are both drawn from the seed.
+- **Scoring and analysis**: the same oracle (`trials.judge`), report and paired bootstrap as
+  bench-v1 (`bench/report.py`).
+- **What it cannot show**: model accuracy (the stand-in is always right), or real Gemini time
+  variation within a trial. Success rates here are not comparable with bench-v1's.
+- **Run rules**: one run. Keep every trial. Never resume after an emergency stop; resume once
+  after a crash.
+
 ## Results
 
 Not measured.
