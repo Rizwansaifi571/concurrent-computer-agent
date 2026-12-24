@@ -210,3 +210,42 @@ concurrent orchestration itself save time? It is not a second main result.
 ## Results
 
 Not measured.
+
+## After-the-fact analysis: Gemini time (G) in concurrent trials
+
+Written after the results were seen, to look into one pattern: the model step looked slower in
+concurrent trials. Only `bench/results/bench-v1.jsonl` and the code were used. Calls counted: an
+answer came back on the first try, not re-inferred.
+
+| calls | G, median | n |
+|---|---|---|
+| sequential, all | 1424 ms | 60 |
+| concurrent, early call used | 2456 ms | 27 |
+| concurrent, fresh call on the final transcript | 2360 ms | 33 |
+| early-used pairs: concurrent minus its sequential pair | +416 ms | 25 |
+| fresh-call pairs: concurrent minus its sequential pair | +100 ms | 28 |
+
+What the data shows:
+- **Not only early calls.** Fresh concurrent calls, started after the final transcript like the
+  sequential ones, were slow too.
+- **The extra time is before the first token.** Time to first token: 2320 ms (early used), 2250 ms
+  (fresh), 1266 ms (sequential). The rest of the stream took 150, 149 and 139 ms.
+- **Not overlap with cancelled calls.** 26 of the 27 used early calls had no cancelled early call
+  in their trial.
+- **Not speech decoding alone.** Used early calls started a median of 190 ms before speech end, and
+  the final transcript came a median of 458 ms after they started. But fresh calls start after
+  decoding has ended and were also slow.
+- **Not run order.** Concurrent was slower whether it ran first (median 1903 ms, n=27) or second
+  (2678 ms, n=33) in its pair; sequential 1471 ms (n=33) and 1378 ms (n=27).
+- **Not time of day.** In the main block (23 Dec, 20:00-21:00 UTC): sequential 1381 ms (n=53),
+  concurrent early 2189 ms (n=24), fresh 2213 ms (n=29). The resumed block (24 Dec, 04:00 UTC) was
+  slower for both: sequential 1899 ms (n=7), concurrent 3719 ms (n=3) and 3635 ms (n=4).
+- **How G is timed.** The same function (`llm.Planner.plan`) times every call in both versions,
+  from the start of the call to the end of the stream, on the agent's event loop. No timing bug was
+  found.
+- **What differs.** Only concurrent trials run the Observer thread (a thumbnail every 50 ms, UI
+  Automation names every 250 ms), and their CPU use was higher (median trial 64% against 52% of
+  one core). Whether this delays the event loop that reads Gemini's answer was not tested.
+
+**The cause is unclear.** The controlled-latency test gives both versions equal model delays, so
+it cannot explain this difference.

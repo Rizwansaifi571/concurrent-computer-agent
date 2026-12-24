@@ -59,8 +59,9 @@ flowchart LR
 4. EXECUTE runs the same checks and input as the sequential version. It never acts before the
    final transcript.
 
-In bench-v1 the early call was used in 37 of 75 concurrent trials. Where it was used, the derived
-saving was a median of 426 ms (24 trials). End to end, no gain was measurable, because Gemini's
+In bench-v1, 50 of the 75 concurrent trials started at least one early call, 55 early calls in
+all. 37 of those 55 calls were used: 37 of the 50 trials, a 74% hit rate. Where one was used, the
+derived saving was a median of 426 ms (24 trials). End to end, no gain was measurable, because Gemini's
 answer time varied by seconds (see README).
 
 ## Four questions
@@ -99,6 +100,7 @@ re-inferring. The other 3 were Gemini time-outs or a network error. None clicked
   text (`baseline.py`).
 
 In bench-v1, corrections were correct 9 of 12 times (sequential) and 12 of 12 times (concurrent).
+The 3 sequential failures were a Gemini time-out, a 503 and a 429 (quota), not wrong readings of the correction, so this does not show that the concurrent version is better at corrections.
 An action that was already done is not undone.
 
 ### 4. Staying aware without wasting model calls
@@ -107,8 +109,9 @@ An action that was already done is not undone.
 - An early call starts only when a partial has an action and a known target
   (`concurrent.signature`). At most 3 per utterance, one in flight at a time. Typing is never
   started early, because the text is not known until the final transcript.
-- In bench-v1, 55 early calls started in 75 concurrent trials. 37 were used (74% hit rate) and 10
-  were wasted (estimated 4,400 input tokens). Requests in total: 104 sequential, 110 concurrent.
+- In bench-v1, 55 early calls started in 75 concurrent trials (50 trials had at least one). 37 of
+  the 55 calls were used, which is 37 of those 50 trials (74%). 10 were wasted (estimated 4,400
+  input tokens). Requests in total: 104 sequential, 110 concurrent.
 
 ## The real-app planner never sees the screen
 
@@ -149,7 +152,13 @@ spoken words, and the target must be a control the user named. The on-screen inj
   request won both times. The mode was not run in the benchmark.
 - **A Tk test window:** UI Automation could not read its controls. We rebuilt it with Qt
   (CHALLENGES.md #10, #15).
-- **Real-app mode:** multi-step Calculator and Google tasks were not achieved. Early calls on
-  changing partials wasted requests (CHALLENGES.md #27, #28 on `skydive-mode`).
+- **Real-app mode, step by step with screenshots:** "click 7, click plus, click 8..." in
+  Calculator and "click the search box, type ..." in Google failed in every try on 23 Dec (6 and 4
+  results in the local log). Later commits turned them into local steps instead: `calculate` types
+  the expression and reads the display back (logged "Calculator shows 6,000" for 125 x 48), and
+  "search Google for ..." opens the search page. Early calls on changing partials still wasted
+  requests (CHALLENGES.md #27, #28 on `skydive-mode`).
+- `logs/` is kept locally and is not in the repository; committed proof is in `bench/results/`
+  and `tests/`.
 
 See [README.md](README.md), [BENCHMARKS.md](BENCHMARKS.md) and [CHALLENGES.md](CHALLENGES.md).

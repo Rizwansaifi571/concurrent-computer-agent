@@ -35,8 +35,11 @@ seconds, depending on the type of command. Our own capture, checks and input tak
 milliseconds. The concurrent version does start its model call early: where that early call was
 used, it saved a median of 426 ms (24 trials, derived from the measured times, not measured
 directly). That is smaller than how much Gemini's answer time varies from call to call. In this
-run the concurrent version's model calls were also slower for several types of command (clicks:
-median 2678 against 1471 ms). The cause was not found.
+run every concurrent model call was also slower, not only the early ones: median 2456 ms (early
+calls used, n=27) and 2360 ms (fresh calls, n=33) against 1424 ms (sequential, n=60), almost all
+of it in the time to the first token. The cause is not known (after-the-fact analysis in
+BENCHMARKS.md). The controlled test gives both versions equal model delays, so it cannot explain
+this.
 
 The one wrong action in each version was the same command, "click submit, actually stop". The
 speech recogniser heard "Click Submit" (concurrent) and "Click Submit, Actually stung."
@@ -104,6 +107,7 @@ At most 20 Gemini requests per session by default (`--limit`).
 git checkout skydive-mode
 .venv\Scripts\python scripts\try_live.py --skydive                    # microphone
 .venv\Scripts\python scripts\try_live.py --skydive --say "open YouTube" # typed command instead of speech
+.venv\Scripts\python scripts\try_live.py --skydive --checklist         # shows the 15-item demo checklist on the panel
 ```
 
 Options: `--full-access` (any app or site, normal shortcuts, user folders; risky steps need a
@@ -117,11 +121,24 @@ git-ignored `.skydive/` folder). Default limit: 60 Gemini requests per session.
 "type hello world" ("type capital john" types "John"), "scroll up", "scroll down", corrections
 ("click the red, no, the blue button"), "stop" or "cancel", and "confirm" after a delete request.
 
-**Real-app mode:** for example "open YouTube", "search YouTube for lo-fi music", "play the
-first video", "pause", "open Calculator and calculate 5 times 6", "open Notepad and write hello
-world", "set the volume to 40", "close the YouTube tabs", "open Downloads", "take a
-screenshot of Notepad", "close Calculator". Clear commands like these run locally, with no
-model call. Anything else goes to a Gemini planner that returns 1 to 6 fixed steps.
+**Real-app mode.** These run locally, with no model call (checked by running `skydive.quick`
+from the `skydive-mode` branch on each one): "open YouTube", "search YouTube for lo-fi music",
+"play the first video", "pause", "open Calculator and calculate 5 times 6", "open Notepad and
+write hello world", "set the volume to 40", "close the YouTube tabs", "open Downloads", "take
+a screenshot of Notepad", "close Calculator".
+
+These go to the Gemini planner (it hears the audio and returns 1 to 6 fixed steps), checked the
+same way: "play Kya Baat Hai on YouTube", "open YouTube and play some relaxing music", "search
+Wikipedia for black holes", "open YouTube, search for jazz and play the first video", "click the
+subscribe button", "scroll down".
+
+Demo checklist (one run, synthetic voice, not a benchmark): in the local log of run
+`skydive-20261223-165851` (23 Dec, 11:28-11:30 UTC), 14 of the 15 items ended DONE by the agent's
+own checks, and the 15th, "Stop all ongoing agent actions", was heard as a stop. Two caveats: "Open
+GitHub and navigate to my repositories" only opened GitHub (no `--github-user` was given), and the
+Desktop folder already existed. The log does not record the voice; the commit for that round
+(`ef77554` on `skydive-mode`) says it used the synthetic voices. 6 Gemini requests
+(`bench/results/requests_skydive.jsonl` on that branch).
 
 ## Safety
 
@@ -159,3 +176,7 @@ model call. Anything else goes to a Gemini planner that returns 1 to 6 fixed ste
 `tests/` unit tests · `scripts/` live runner and checks · [ARCHITECTURE.md](ARCHITECTURE.md) ·
 [BENCHMARKS.md](BENCHMARKS.md) · [CHALLENGES.md](CHALLENGES.md) ·
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [LICENSE](LICENSE)
+
+`logs/` (raw event logs) is git-ignored: it is kept on the development laptop and is not in the
+repository. The committed proof is in `bench/results/` (every trial, probe and request count, and
+the reports) and in `tests/`.
