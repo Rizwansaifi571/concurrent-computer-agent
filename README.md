@@ -18,7 +18,10 @@ Notepad, calculates in Calculator and sets the volume.
 
 ## Demo
 
-Demo video: _link to be added_
+<a href="assets/demo.mp4"><img src="assets/demo.gif" width="100%" alt="SkyDive demo: the agent opens Calculator and calculates 25 times 4; Calculator shows 100. Click to watch the full video."></a>
+
+Highlights of the real agent. Commands spoken by a text-to-speech voice.
+[Watch the full video (2 min 21 s)](assets/demo.mp4).
 
 ## Say it, and it happens
 
@@ -35,8 +38,8 @@ Demo video: _link to be added_
 | 📁 | "open Downloads" | Opens the Downloads folder | instant |
 | 🎵 | "play Kya Baat Hai on YouTube" | Finds the song on YouTube and plays it | Gemini |
 
-**instant** = a fixed local rule, no model. **Gemini** = numbers, search words, typed text and
-names: Gemini hears the audio and plans the steps. Checked with `skydive.quick` and
+**instant** = a fixed local rule, no model. **Gemini** = sums to calculate, search words, typed
+text and names (`skydive.needs_ears`): Gemini hears the audio and plans the steps. Checked with `skydive.quick` and
 `skydive.needs_ears`, the rules the runtime uses. Real-app mode was tested live, not benchmarked.
 
 ## Quick start
@@ -64,7 +67,7 @@ copy .env.example .env    # then put your key after GEMINI_API_KEY=
 ```mermaid
 flowchart TD
     A["You speak: 'open Calculator and calculate 5 times 6'"]:::voice --> B["Listen: transcript"]:::con
-    B --> Q{"A clear fixed command, with no numbers, search words, typed text or names?"}:::safe
+    B --> Q{"A clear fixed command, with nothing Gemini must hear: no sum, search words, typed text or name?"}:::safe
     Q -->|yes| L["Run it instantly: fixed steps from a local rule, no model"]:::act
     Q -->|no| G["Gemini hears the audio and plans 1 to 6 fixed steps. It never sees the screen"]:::con
     L --> V{"Safety checks on every step: blocked apps and sites, only digits into Calculator, only words you said are typed"}:::safe
@@ -237,6 +240,8 @@ no `--github-user` was given.
   That sets the speed of both versions.
 - Speech mistakes cause most of the remaining failures ("Flick blue", "Click Blow.", a lost
   "stop").
+- In real-app mode, the recogniser can mishear numbers ("125 times 48" heard as "105 times 48"),
+  miss a spoken correction ("jazz, no, lo-fi music") and lose very short commands ("pause").
 - The test window is our own Qt app with five buttons, a text box and a list. Real apps are only
   in the real-app mode, which was tested live but not benchmarked.
 - Some causes are still unknown: two "window obstructed" refusals, and one Blue click during a

@@ -141,6 +141,8 @@ This applies to the real-app mode (`src/cua/skydive_run.py`, merged into master 
   - keys must be on an allowlist;
   - "send", "post", "submit" and similar need a spoken "confirm".
 - Clear commands ("open YouTube", "set the volume to 40") run locally, with no model at all.
+  Commands whose words matter (a sum to calculate, search words, typed text, a folder or app
+  name; `skydive.needs_ears`) go to Gemini with the audio first, even when a local rule knows them.
 
 In the **test version** there is no separate planner. One model call sees a crop of the test
 window. There the defence is the policy check (`safety.check_policy`): the action must match the
